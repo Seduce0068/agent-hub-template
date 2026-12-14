@@ -13,6 +13,20 @@ const SENSITIVE_SEGMENTS: &[&str] = &[
 
 const SENSITIVE_SUFFIXES: &[&str] = &[".env", ".key", ".pem", ".crt", ".p12", ".pfx"];
 
+const SYSTEMD_UNIT_SUFFIXES: &[&str] = &[
+    ".service",
+    ".timer",
+    ".socket",
+    ".scope",
+    ".target",
+    ".mount",
+    ".automount",
+    ".swap",
+    ".path",
+    ".slice",
+    ".device",
+];
+
 /// 読み取り・書き込み対象から除外すべきパスかどうか。
 pub fn is_sensitive_path(path: &Path) -> bool {
     path.components().any(|component| {
@@ -42,12 +56,42 @@ pub fn contains_sensitive_text(text: &str) -> bool {
     looks_like_email(text) || contains_private_ipv4(text)
 }
 
+fn is_systemd_unit_char(c: char, allow_dot: bool) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '\\') || (allow_dot && c == '.')
+}
+
+/// `name@instance.<unit_type>` 形式の厳密な systemd テンプレートユニット名のみ許容する。
+/// 複数 `@` やインスタンス部のドット（例: `alice@mail.example.service`）はメール様文字列として拒否する。
+fn is_systemd_unit_token(token: &str) -> bool {
+    let Some((prefix, rest)) = token.split_once('@') else {
+        return false;
+    };
+    if prefix.is_empty() || rest.contains('@') {
+        return false;
+    }
+    let lower_rest = rest.to_ascii_lowercase();
+    let Some(suffix) = SYSTEMD_UNIT_SUFFIXES
+        .iter()
+        .find(|suffix| lower_rest.ends_with(*suffix))
+    else {
+        return false;
+    };
+    let instance = &rest[..rest.len() - suffix.len()];
+    prefix.chars().all(|c| is_systemd_unit_char(c, true))
+        && instance.chars().all(|c| is_systemd_unit_char(c, false))
+}
+
 fn looks_like_email(text: &str) -> bool {
-    for word in text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+    for raw in text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+        let word = raw.trim_end_matches([',', ';', ')', ']', '>']);
         if let Some(at) = word.find('@') {
             let (local, domain) = word.split_at(at);
             let domain = &domain[1..];
-            if !local.is_empty() && domain.contains('.') && !domain.starts_with('.') {
+            if !local.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !is_systemd_unit_token(word)
+            {
                 return true;
             }
         }
@@ -126,11 +170,11 @@ mod tests {
     #[test]
     fn rejects_profile_and_secret_paths() {
         for path in [
-            "/home/<user>/.agents/profile/memo.md",
-            "/home/<user>/.config/app/.env",
-            "/home/<user>/secrets/key.txt",
-            "/home/<user>/.ssh/id_ed25519",
-            "/home/<user>/agent-hub/memory/tier2/memo.md",
+            "/home/user/.agents/profile/memo.md",
+            "/home/user/.config/app/.env",
+            "/home/user/secrets/key.txt",
+            "/home/user/.ssh/id_ed25519",
+            "/home/user/agent-hub/memory/tier2/memo.md",
         ] {
             assert!(is_sensitive_path(&PathBuf::from(path)), "{path}");
         }
@@ -139,9 +183,9 @@ mod tests {
     #[test]
     fn accepts_normal_paths() {
         for path in [
-            "/home/<user>/agent-hub/state/current.json",
-            "/home/<user>/.agents/AGENTS.md",
-            "/home/<user>/.config/opencode/AGENTS.md",
+            "/home/user/agent-hub/state/current.json",
+            "/home/user/.agents/AGENTS.md",
+            "/home/user/.config/opencode/AGENTS.md",
         ] {
             assert!(!is_sensitive_path(&PathBuf::from(path)), "{path}");
         }
@@ -153,9 +197,31 @@ mod tests {
             "Authorization: Bearer abc",
             "api_key=123",
             "mail me at someone@example.com",
-            "path /home/<user>/agent-hub",
+            "contact: someone@example.com,",
+            "user@sub.service.example.com",
+            "alice@mail.example.service",
+            "a@b@c.service",
+            "path /home/user/agent-hub",
         ] {
             assert!(contains_sensitive_text(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn accepts_systemd_template_units_with_at_sign() {
+        for text in [
+            "foo@bar.service",
+            "- user@1000.service",
+            "\"docker-volume@1.timer\",",
+            "container@app.socket",
+            "session@0.scope",
+            "org.freedesktop.foo@1.service",
+            "dev-disk@uuid.automount",
+            "media@backup.mount",
+            "swap@0.swap",
+            "block@nvme0.device",
+        ] {
+            assert!(!contains_sensitive_text(text), "must accept unit: {text}");
         }
     }
 

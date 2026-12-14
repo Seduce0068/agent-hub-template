@@ -15,7 +15,7 @@ const MAX_WALK_FILES: u64 = 200_000;
 pub fn snapshot() -> Snapshot {
     Snapshot {
         generated_at: Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
-        harnesses: vec![dsh(), opencode(), t3()],
+        harnesses: vec![dsh(), opencode(), agy(), t3()],
         systemd: systemd_status(),
         repos: repos(),
         memory_mcp: memory_mcp(),
@@ -49,6 +49,20 @@ fn opencode() -> Harness {
     )
 }
 
+fn agy() -> Harness {
+    let home = home();
+    let dir = home.join(".gemini/antigravity-cli/conversations");
+    let bin = resolve_program(&home, "agy");
+    let bin_str = bin.to_string_lossy().into_owned();
+    dir_harness(
+        "agy",
+        Some("antigravity-cli-daemon-reload.timer"),
+        Some((&bin_str, &["--version"])),
+        &dir,
+        &has_extension("pb"),
+    )
+}
+
 fn t3() -> Harness {
     let dir = home().join(".t3/userdata/logs");
     dir_harness(
@@ -58,6 +72,15 @@ fn t3() -> Harness {
         &dir,
         &has_extension("ndjson"),
     )
+}
+
+fn resolve_program(home: &Path, name: &str) -> PathBuf {
+    let local_bin = home.join(".local/bin").join(name);
+    if local_bin.is_file() {
+        local_bin
+    } else {
+        PathBuf::from(name)
+    }
 }
 
 fn has_extension(extension: &str) -> impl Fn(&Path) -> bool {
@@ -135,6 +158,9 @@ fn walk_stats(
             return;
         }
         let path = entry.path();
+        if filter::is_sensitive_path(&path) {
+            continue;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -177,6 +203,9 @@ fn unit_active(unit: &str) -> Option<String> {
 
 fn version(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
     let line = String::from_utf8_lossy(&output.stdout)
         .lines()
         .next()?
@@ -247,6 +276,8 @@ fn repos() -> Vec<Repo> {
         ("agents", home.join(".agents")),
         ("opencode-config", home.join(".config/opencode")),
         ("muse-hub", home.join("muse-hub")),
+        ("antigravity-config", home.join("antigravity-config")),
+        ("antigravity-history", home.join("antigravity-history")),
     ];
     specs
         .into_iter()
@@ -508,6 +539,29 @@ pub(crate) fn parse_memory_graph(raw: &str) -> Option<(u64, u64, Option<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
 
     #[test]
     fn parses_ahead_behind() {
@@ -584,5 +638,50 @@ mod tests {
         let ts = mtime_rfc3339(SystemTime::UNIX_EPOCH);
         assert!(!ts.ends_with('Z'));
         assert!(ts.contains('+') || ts.rsplit('T').next().is_some_and(|t| t.contains('-')));
+    }
+
+    #[test]
+    fn collects_agy_pb_files_only_and_skips_sensitive_subdirs() {
+        let dir = TempDir::new("hub-agy-test");
+        fs::create_dir_all(dir.path.join("secrets")).expect("create secrets");
+        fs::create_dir_all(dir.path.join("nested/tier2")).expect("create nested tier2");
+        fs::write(dir.path.join("conv-1.pb"), b"12345").expect("write pb 1");
+        fs::write(dir.path.join("conv-2.pb"), b"6789012").expect("write pb 2");
+        fs::write(dir.path.join("notes.txt"), b"ignored").expect("write txt");
+        fs::write(dir.path.join("secrets/hidden.pb"), b"999999").expect("write sensitive pb");
+        fs::write(dir.path.join("nested/tier2/hidden.pb"), b"888888").expect("write tier2 pb");
+
+        let harness = dir_harness("agy", None, None, &dir.path, &has_extension("pb"));
+        assert_eq!(harness.name, "agy");
+        assert_eq!(harness.data_files, 2);
+        assert_eq!(harness.data_bytes, 12);
+        assert!(harness.latest_mtime.is_some());
+    }
+
+    #[test]
+    fn resolves_local_bin_program_when_present() {
+        let fake_home = TempDir::new("hub-home-test");
+        assert_eq!(
+            resolve_program(&fake_home.path, "agy"),
+            PathBuf::from("agy")
+        );
+
+        let bin_dir = fake_home.path.join(".local/bin");
+        fs::create_dir_all(&bin_dir).expect("create local bin");
+        let agy_bin = bin_dir.join("agy");
+        fs::write(&agy_bin, b"#!/bin/sh\n").expect("write fake bin");
+        assert_eq!(resolve_program(&fake_home.path, "agy"), agy_bin);
+    }
+
+    #[test]
+    fn version_requires_zero_exit_status_even_with_stdout() {
+        assert_eq!(
+            version("sh", &["-c", "printf 'fake 1.0.0\\n'; exit 1"]),
+            None
+        );
+        assert_eq!(
+            version("sh", &["-c", "printf 'ok 1.0.0\\n'; exit 0"]),
+            Some("ok 1.0.0".to_string())
+        );
     }
 }
