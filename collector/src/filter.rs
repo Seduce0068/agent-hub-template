@@ -126,11 +126,11 @@ mod tests {
     #[test]
     fn rejects_profile_and_secret_paths() {
         for path in [
-            "/home/user/.agents/profile/memo.md",
-            "/home/user/.config/app/.env",
-            "/home/user/secrets/key.txt",
-            "/home/user/.ssh/id_ed25519",
-            "/home/user/agent-hub/memory/tier2/memo.md",
+            "/home/<user>/.agents/profile/memo.md",
+            "/home/<user>/.config/app/.env",
+            "/home/<user>/secrets/key.txt",
+            "/home/<user>/.ssh/id_ed25519",
+            "/home/<user>/agent-hub/memory/tier2/memo.md",
         ] {
             assert!(is_sensitive_path(&PathBuf::from(path)), "{path}");
         }
@@ -139,9 +139,9 @@ mod tests {
     #[test]
     fn accepts_normal_paths() {
         for path in [
-            "/home/user/agent-hub/state/current.json",
-            "/home/user/.agents/AGENTS.md",
-            "/home/user/.config/opencode/AGENTS.md",
+            "/home/<user>/agent-hub/state/current.json",
+            "/home/<user>/.agents/AGENTS.md",
+            "/home/<user>/.config/opencode/AGENTS.md",
         ] {
             assert!(!is_sensitive_path(&PathBuf::from(path)), "{path}");
         }
@@ -153,7 +153,7 @@ mod tests {
             "Authorization: Bearer abc",
             "api_key=123",
             "mail me at someone@example.com",
-            "path /home/user/agent-hub",
+            "path /home/<user>/agent-hub",
         ] {
             assert!(contains_sensitive_text(text), "{text}");
         }
