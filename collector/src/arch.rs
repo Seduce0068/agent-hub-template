@@ -44,15 +44,144 @@ struct GatedToolSpec {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct PublicHostSpec {
+    host: &'static str,
+    category: &'static str,
+    route: &'static str,
+    auth: &'static str,
+    target: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Tier1ArchitectureDocument<'a> {
     schema_version: &'static str,
     tier: &'static str,
+    domain_zone: &'static str,
     state_snapshot: &'a ArchSnapshot,
+    public_hosts_count: usize,
+    public_hosts: Vec<PublicHostSpec>,
     pc_bridge_tools_count: usize,
     pc_bridge_tools: Vec<ToolSpec>,
     gated_tools: Vec<GatedToolSpec>,
 }
+
+pub const DOMAIN_ZONE: &str = "example.invalid";
+
+pub const PUBLIC_HOSTS: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "app.example.invalid",
+        "web",
+        "Cloudflare Tunnel -> Caddy + oauth2-proxy",
+        "Passkey (Pocket ID)",
+        "DSH Web UI & /arch/tier0/, /arch/tier1/ viewers",
+    ),
+    (
+        "code.example.invalid",
+        "web",
+        "Cloudflare Tunnel -> Caddy + oauth2-proxy",
+        "Passkey (Pocket ID)",
+        "OpenCode Web UI (127.0.0.1:49374)",
+    ),
+    (
+        "ha-api.example.invalid",
+        "api",
+        "Cloudflare Tunnel + Access",
+        "Access Service Token + HA Token",
+        "Home Assistant API origin (127.0.0.1:8123)",
+    ),
+    (
+        "ha-app.example.invalid",
+        "web",
+        "Cloudflare Tunnel + mTLS WAF",
+        "Cloudflare mTLS Client Cert",
+        "Home Assistant Companion App (Android)",
+    ),
+    (
+        "ha.example.invalid",
+        "web",
+        "Cloudflare Tunnel -> Caddy + oauth2-proxy",
+        "Passkey (Pocket ID)",
+        "Home Assistant Web UI (browser)",
+    ),
+    (
+        "id.example.invalid",
+        "web",
+        "Cloudflare Tunnel -> Caddy",
+        "Pocket ID (WebAuthn IdP)",
+        "Passkey Identity Provider & OIDC discovery (127.0.0.1:14111)",
+    ),
+    (
+        "jarvis-gw.example.invalid",
+        "mcp",
+        "Cloudflare Worker",
+        "OAuth 2.1",
+        "Jarvis Remote MCP Gateway (Gemini App)",
+    ),
+    (
+        "jarvis-mcp.example.invalid",
+        "mcp",
+        "Cloudflare Tunnel + Access",
+        "Access Service Token",
+        "Jarvis Local MCP origin (127.0.0.1:8082)",
+    ),
+    (
+        "mcp.example.invalid",
+        "mcp",
+        "Cloudflare Worker",
+        "OAuth 2.1",
+        "Home Assistant MCP Relay",
+    ),
+    (
+        "memory-gw.example.invalid",
+        "mcp",
+        "Cloudflare Worker",
+        "OAuth 2.1",
+        "Shared Memory MCP Gateway (Gemini App)",
+    ),
+    (
+        "memory-mcp.example.invalid",
+        "mcp",
+        "Cloudflare Worker + Durable Object",
+        "Static Token (per-IP 120req/10s)",
+        "Shared Memory MCP (DSH / OpenCode / Antigravity)",
+    ),
+    (
+        "muse-relay.example.invalid",
+        "api",
+        "Cloudflare Worker",
+        "Relay Token",
+        "Muse Cloud VM -> Home Assistant API Relay",
+    ),
+    (
+        "pc-bridge.example.invalid",
+        "mcp",
+        "Cloudflare Tunnel + Access",
+        "Access Service Token + X-Bridge-Token",
+        "pc-bridge-mcp.service origin (127.0.0.1:8088)",
+    ),
+    (
+        "pc-gw.example.invalid",
+        "mcp",
+        "Cloudflare Worker (pc-bridge-gw)",
+        "OAuth 2.1 / SEP-1046 ES256 M2M",
+        "PC Bridge Remote MCP (/mcp) & CLI (/cli/*) Gateway",
+    ),
+    (
+        "search.example.invalid",
+        "web",
+        "Cloudflare Tunnel -> Caddy + oauth2-proxy",
+        "Passkey (Pocket ID)",
+        "RustXNG Web Search UI",
+    ),
+    (
+        "ssh.example.invalid",
+        "infra",
+        "Cloudflare Tunnel + Access",
+        "Access Service Token",
+        "Kubuntu Local SSH (localhost:22)",
+    ),
+];
 
 pub const PC_BRIDGE_TOOLS: &[(&str, &str, &str)] = &[
     (
@@ -225,6 +354,16 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
 }
 
 fn build_tier1_json(snapshot: &ArchSnapshot) -> Result<String, String> {
+    let public_hosts: Vec<PublicHostSpec> = PUBLIC_HOSTS
+        .iter()
+        .map(|&(host, category, route, auth, target)| PublicHostSpec {
+            host,
+            category,
+            route,
+            auth,
+            target,
+        })
+        .collect();
     let tools: Vec<ToolSpec> = PC_BRIDGE_TOOLS
         .iter()
         .map(|&(name, category, description)| ToolSpec {
@@ -234,9 +373,12 @@ fn build_tier1_json(snapshot: &ArchSnapshot) -> Result<String, String> {
         })
         .collect();
     let doc = Tier1ArchitectureDocument {
-        schema_version: "1.0.0",
+        schema_version: "1.1.0",
         tier: "tier1-private",
+        domain_zone: DOMAIN_ZONE,
         state_snapshot: snapshot,
+        public_hosts_count: PUBLIC_HOSTS.len(),
+        public_hosts,
         pc_bridge_tools_count: PC_BRIDGE_TOOLS.len(),
         pc_bridge_tools: tools,
         gated_tools: vec![
@@ -274,6 +416,7 @@ fn escape_d2_label(input: &str) -> String {
 
 fn build_tier1_d2(snapshot: &ArchSnapshot) -> String {
     let tool_count = PC_BRIDGE_TOOLS.len();
+    let host_count = PUBLIC_HOSTS.len();
     let gen_at = escape_d2_label(&snapshot.generated_at);
     let timers = snapshot.systemd.active_timers;
     let failed = snapshot.systemd.failed_units.len();
@@ -282,15 +425,15 @@ fn build_tier1_d2(snapshot: &ArchSnapshot) -> String {
         Some(mem) if mem.reachable => {
             let updated = escape_d2_label(mem.last_updated.as_deref().unwrap_or("unknown"));
             format!(
-                "Memory MCP\\n{} entities / {} relations\\nupdated: {updated}",
+                "Memory MCP (memory-mcp.example.invalid)\\n{} entities / {} relations\\nupdated: {updated}",
                 mem.entities, mem.relations
             )
         }
         Some(mem) => {
             let checked = escape_d2_label(&mem.checked_at);
-            format!("Memory MCP\\nunreachable\\nchecked: {checked}")
+            format!("Memory MCP (memory-mcp.example.invalid)\\nunreachable\\nchecked: {checked}")
         }
-        None => "Memory MCP\\nn/a (not collected)".to_string(),
+        None => "Memory MCP (memory-mcp.example.invalid)\\nn/a (not collected)".to_string(),
     };
 
     format!(
@@ -301,14 +444,16 @@ direction: right
 clients: "Authenticated Remote Clients" {{
   gemini: "Gemini Task\nNative Pc Bridge MCP / HTTPS Bearer" {{ style.border-radius: 10 }}
   muse: "Muse Cloud VM\nPc Gw (hub.* RO allowlist)" {{ style.border-radius: 10 }}
+  browser: "Mobile / Desktop Browser\nGalaxy S26 Ultra (5G/Wi-Fi + AdGuard)" {{ style.border-radius: 10 }}
 }}
 
-edge: "Cloudflare Edge Gateway" {{
-  pc_gw: "pc-bridge-gw\nALLOWED_TOOLS: {tool_count} tools\nhub.log_event / hub.memory_upsert: 403-gated" {{ shape: hexagon }}
+edge: "Cloudflare Edge & DNS (example.invalid — free pp.ua, {host_count} hosts)" {{
+  pc_gw: "pc-bridge-gw (pc-gw.example.invalid)\nALLOWED_TOOLS: {tool_count} tools\nhub.log_event / hub.memory_upsert: 403-gated" {{ shape: hexagon }}
+  passkey_gw: "passkey-gateway (Caddy + Pocket ID)\napp / code / id / ha .example.invalid\n/arch/tier0/ & /arch/tier1/" {{ shape: hexagon }}
 }}
 
 local_hub: "Kubuntu Local Tier 1 Services" {{
-  pc_mcp: "pc-bridge-mcp.service\nPC_BRIDGE_ALLOW_ACTIONS=true\nAsync DSH (max 2 / 30..=1800s)" {{ style.border-radius: 10 }}
+  pc_mcp: "pc-bridge-mcp.service\npc-bridge.example.invalid -> 127.0.0.1:8088\nPC_BRIDGE_ALLOW_ACTIONS=true" {{ style.border-radius: 10 }}
   dsh_hl: "dsh --profile headless\nmuse-ember-1.1-free (effort: max)" {{ style.border-radius: 10 }}
   systemd: "systemd --user\nactive_timers: {timers} / failed: {failed}" {{ style.border-radius: 10 }}
   phone: "Galaxy S26 Ultra\nWireless ADB (LAN) + HA" {{ style.border-radius: 10 }}
@@ -321,7 +466,9 @@ stores: "Tier 1 State & Memory Stores" {{
 
 clients.gemini -> edge.pc_gw: "{tool_count} tools"
 clients.muse -> edge.pc_gw: "hub.get_state / memory_search"
-edge.pc_gw -> local_hub.pc_mcp: "Cloudflare Tunnel"
+clients.browser -> edge.passkey_gw: "HTTPS + Passkey (example.invalid)"
+edge.pc_gw -> local_hub.pc_mcp: "Cloudflare Tunnel (pc-bridge.example.invalid)"
+edge.passkey_gw -> stores.agent_hub: "/arch/tier1/ (:ro)"
 local_hub.pc_mcp -> local_hub.dsh_hl: "pc.dsh_run_*"
 local_hub.pc_mcp -> local_hub.systemd: "pc.system_status"
 local_hub.pc_mcp -> local_hub.phone: "phone.*"
@@ -349,6 +496,7 @@ fn escape_inline_script_json(raw_json: &str) -> String {
 
 fn build_tier1_html(tier1_json: &str, d2_src: &str) -> Result<String, String> {
     let tool_count = PC_BRIDGE_TOOLS.len();
+    let host_count = PUBLIC_HOSTS.len();
     let safe_json = escape_inline_script_json(tier1_json.trim());
     let d2_json = serde_json::to_string(d2_src)
         .map_err(|error| format!("serialize d2 literal for html: {error}"))?;
@@ -554,6 +702,7 @@ fn build_tier1_html(tier1_json: &str, d2_src: &str) -> Result<String, String> {
       </div>
       <nav class="tabs" aria-label="View sections">
         <button class="active" data-tab="diagram" type="button">Diagram</button>
+        <button data-tab="domains" type="button">Domains ({host_count})</button>
         <button data-tab="tools" type="button">Tools ({tool_count})</button>
         <button data-tab="repos" type="button">Repos &amp; Harnesses</button>
         <button data-tab="raw" type="button">D2 / JSON</button>
@@ -589,6 +738,40 @@ fn build_tier1_html(tier1_json: &str, d2_src: &str) -> Result<String, String> {
           <div class="hint" id="canvasHint">ノードをタップして接続と稼働状態を確認できます。ドラッグ移動・ピンチズーム対応。</div>
         </div>
         <aside class="card" id="inspector"></aside>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-domains">
+      <div class="card" style="margin-bottom:14px;">
+        <div class="sec-hdr">
+          <h2>Public Domain Zone: example.invalid ({host_count} hosts)</h2>
+          <span class="badge ok">pp.ua (free) + Cloudflare DNS</span>
+        </div>
+        <p class="hint" style="margin-top:0;">
+          Tier 1（Private）専用の実ホスト一覧です。Tier 0（Public）への同期時は <code>public-sync-manifest.toml</code> により <code>example.invalid</code> へ自動マスクされます。
+        </p>
+      </div>
+      <div class="card">
+        <div class="sec-hdr">
+          <h2>example.invalid Routing Table</h2>
+          <span class="mono" id="hostsCountLabel"></span>
+        </div>
+        <div class="controls-row">
+          <input class="input" id="hostSearch" type="search" placeholder="ホスト名・経路・認証・用途で検索..." aria-label="Search hosts" />
+          <div class="pills" id="hostCatPills">
+            <button class="active" data-host-cat="all" type="button">all</button>
+            <button data-host-cat="web" type="button">web</button>
+            <button data-host-cat="mcp" type="button">mcp</button>
+            <button data-host-cat="api" type="button">api</button>
+            <button data-host-cat="infra" type="button">infra</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="stack-table">
+            <thead><tr><th>Host</th><th>Cat</th><th>Route</th><th>Auth</th><th>Target</th></tr></thead>
+            <tbody id="hostsBody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -704,14 +887,14 @@ fn build_tier1_html(tier1_json: &str, d2_src: &str) -> Result<String, String> {
       return `${{bytes}} B`;
     }}
 
-    document.getElementById("hdrMeta").textContent = `generated=${{st.generated_at}} · memory=${{memUpdated}}`;
+    document.getElementById("hdrMeta").textContent = `zone=${{DATA.domainZone}} (${{DATA.publicHostsCount}} hosts) · generated=${{st.generated_at}} · memory=${{memUpdated}}`;
 
     const kpisRoot = document.getElementById("kpis");
     const kpis = [
-      ["pc-bridge tools", DATA.pcBridgeToolsCount, "hub.log_event / hub.memory_upsert 403-gated", "ok"],
+      ["pc-bridge tools", DATA.pcBridgeToolsCount, `pc-gw.${{DATA.domainZone}} · 403 write-gated`, "ok"],
+      ["Public Domain", DATA.domainZone, `${{DATA.publicHostsCount}} hosts (pp.ua + Cloudflare)`, "ok"],
       ["systemd timers", st.systemd.active_timers, `failed_units: ${{failedCount}}`, failedCount === 0 ? "ok" : "err"],
-      ["Memory MCP", memValue, memSub, mem && mem.reachable ? "ok" : "warn"],
-      ["Harnesses / Repos", `${{st.harnesses.length}} / ${{st.repos.length}}`, st.harnesses.map(h => h.name).join(", "), "ok"]
+      ["Memory MCP", memValue, `${{memSub}} · memory-mcp.${{DATA.domainZone}}`, mem && mem.reachable ? "ok" : "warn"]
     ];
     for (const [label, value, sub, tone] of kpis) {{
       const card = el("div", "card kpi-card");
@@ -724,27 +907,31 @@ fn build_tier1_html(tier1_json: &str, d2_src: &str) -> Result<String, String> {
 
     const ZONES = [
       {{ id: "clients", label: "1. Authenticated Remote Clients", x: 16, y: 16, w: 928, h: 112 }},
-      {{ id: "edge", label: "2. Cloudflare Edge Gateway", x: 16, y: 142, w: 928, h: 112 }},
+      {{ id: "edge", label: `2. Cloudflare Edge & DNS (${{DATA.domainZone}} — free pp.ua, ${{DATA.publicHostsCount}} hosts)`, x: 16, y: 142, w: 928, h: 112 }},
       {{ id: "local_hub", label: "3. Kubuntu Local Tier 1 Services", x: 16, y: 268, w: 928, h: 132 }},
       {{ id: "stores", label: "4. Tier 1 State & Memory Stores", x: 16, y: 414, w: 928, h: 130 }}
     ];
 
     const NODES = [
-      {{ id: "gemini", zone: "clients", x: 36, y: 48, w: 410, h: 66, title: "Gemini Task", sub: "Native Pc Bridge MCP / HTTPS Bearer", tone: "ok", detail: `Allowed tools: ${{DATA.pcBridgeToolsCount}} (pc / dsh / phone / hub)` }},
-      {{ id: "muse", zone: "clients", x: 514, y: 48, w: 410, h: 66, title: "Muse Cloud VM", sub: "Pc Gw (hub.* RO allowlist)", tone: "ok", detail: "Read-only access to hub.get_state & hub.memory_search" }},
-      {{ id: "pc_gw", zone: "edge", x: 220, y: 174, w: 520, h: 66, title: "pc-bridge-gw (Edge Allowlist)", sub: `ALLOWED_TOOLS: ${{DATA.pcBridgeToolsCount}} · hub.log_event / hub.memory_upsert: 403-gated`, tone: "ok", detail: "Fail-closed token auth & allowlist enforcement at Cloudflare Edge" }},
-      {{ id: "pc_mcp", zone: "local_hub", x: 36, y: 304, w: 220, h: 80, title: "pc-bridge-mcp", sub: "PC_BRIDGE_ALLOW_ACTIONS=true", tone: "ok", detail: "Local systemd MCP server (max 2 async DSH jobs, 30..=1800s)" }},
+      {{ id: "gemini", zone: "clients", x: 36, y: 48, w: 288, h: 66, title: "Gemini Task", sub: "Native Pc Bridge MCP / HTTPS Bearer", tone: "ok", detail: `Allowed tools: ${{DATA.pcBridgeToolsCount}} via pc-gw.${{DATA.domainZone}}` }},
+      {{ id: "muse", zone: "clients", x: 336, y: 48, w: 288, h: 66, title: "Muse Cloud VM", sub: "Pc Gw (hub.* RO allowlist)", tone: "ok", detail: `Read-only hub.* via pc-gw.${{DATA.domainZone}} & HA via muse-relay.${{DATA.domainZone}}` }},
+      {{ id: "browser", zone: "clients", x: 636, y: 48, w: 288, h: 66, title: "Mobile / Desktop Browser", sub: "Galaxy S26 Ultra (5G/Wi-Fi + AdGuard)", tone: "ok", detail: `Passkey login via id.${{DATA.domainZone}} to app / code / ha.${{DATA.domainZone}}` }},
+      {{ id: "pc_gw", zone: "edge", x: 36, y: 174, w: 430, h: 66, title: `pc-bridge-gw (pc-gw.${{DATA.domainZone}})`, sub: `ALLOWED_TOOLS: ${{DATA.pcBridgeToolsCount}} · OAuth 2.1 / ES256 M2M`, tone: "ok", detail: "Fail-closed token auth & allowlist enforcement at Cloudflare Edge; hub.log_event / hub.memory_upsert 403-gated" }},
+      {{ id: "passkey_gw", zone: "edge", x: 494, y: 174, w: 430, h: 66, title: `passkey-gateway (app / code / id / ha .${{DATA.domainZone}})`, sub: "Pocket ID Passkey + /arch/tier0/ & /arch/tier1/", tone: "ok", detail: `Cloudflare Tunnel -> Caddy + oauth2-proxy serving DSH, OpenCode, HA, and architecture viewers on ${{DATA.domainZone}}` }},
+      {{ id: "pc_mcp", zone: "local_hub", x: 36, y: 304, w: 220, h: 80, title: "pc-bridge-mcp", sub: `pc-bridge.${{DATA.domainZone}}`, tone: "ok", detail: "Local systemd MCP server (127.0.0.1:8088, PC_BRIDGE_ALLOW_ACTIONS=true, max 2 async DSH jobs)" }},
       {{ id: "dsh_hl", zone: "local_hub", x: 274, y: 304, w: 210, h: 80, title: "dsh headless", sub: "muse-ember-1.1-free (max)", tone: "ok", detail: "Headless execution profile under Lean 4 policy-guard" }},
       {{ id: "systemd", zone: "local_hub", x: 502, y: 304, w: 205, h: 80, title: "systemd --user", sub: `timers: ${{st.systemd.active_timers}} / failed: ${{failedCount}}`, tone: failedCount === 0 ? "ok" : "err", detail: failedCount === 0 ? "All user units healthy" : `Failed: ${{st.systemd.failed_units.join(", ")}}` }},
-      {{ id: "phone", zone: "local_hub", x: 725, y: 304, w: 199, h: 80, title: "Galaxy S26 Ultra", sub: "Wireless ADB + HA", tone: "ok", detail: "phone.status / phone.notify / phone.list_files via LAN" }},
-      {{ id: "agent_hub", zone: "stores", x: 36, y: 450, w: 420, h: 78, title: "<owner>/agent-hub (Private)", sub: `state/current.json (${{st.generated_at}})`, tone: "ok", detail: `Tracked repos: ${{st.repos.length}} · harnesses: ${{st.harnesses.length}}` }},
-      {{ id: "memory_mcp", zone: "stores", x: 504, y: 450, w: 420, h: 78, title: "Memory MCP", sub: `${{memValue}} (${{memSub}})`, tone: mem && mem.reachable ? "ok" : "warn", detail: `last_updated: ${{memUpdated}}` }}
+      {{ id: "phone", zone: "local_hub", x: 725, y: 304, w: 199, h: 80, title: "Galaxy S26 Ultra", sub: "Wireless ADB + HA", tone: "ok", detail: `phone.status / phone.notify / phone.list_files via LAN & ha-app.${{DATA.domainZone}}` }},
+      {{ id: "agent_hub", zone: "stores", x: 36, y: 450, w: 420, h: 78, title: "<owner>/agent-hub (Private)", sub: `state/current.json (${{st.generated_at}})`, tone: "ok", detail: `Tracked repos: ${{st.repos.length}} · harnesses: ${{st.harnesses.length}} · served at app.${{DATA.domainZone}}/arch/tier1/` }},
+      {{ id: "memory_mcp", zone: "stores", x: 504, y: 450, w: 420, h: 78, title: `Memory MCP (memory-mcp.${{DATA.domainZone}})`, sub: `${{memValue}} (${{memSub}})`, tone: mem && mem.reachable ? "ok" : "warn", detail: `last_updated: ${{memUpdated}} · Gemini App via memory-gw.${{DATA.domainZone}}` }}
     ];
 
     const EDGES = [
       {{ from: "gemini", to: "pc_gw", label: `${{DATA.pcBridgeToolsCount}} tools` }},
       {{ from: "muse", to: "pc_gw", label: "hub.get_state / memory_search" }},
-      {{ from: "pc_gw", to: "pc_mcp", label: "Cloudflare Tunnel" }},
+      {{ from: "browser", to: "passkey_gw", label: `HTTPS + Passkey (${{DATA.domainZone}})` }},
+      {{ from: "pc_gw", to: "pc_mcp", label: `Tunnel (pc-bridge.${{DATA.domainZone}})` }},
+      {{ from: "passkey_gw", to: "agent_hub", label: "/arch/tier1/ (:ro)" }},
       {{ from: "pc_mcp", to: "dsh_hl", label: "pc.dsh_run_*" }},
       {{ from: "pc_mcp", to: "systemd", label: "pc.system_status" }},
       {{ from: "pc_mcp", to: "phone", label: "phone.*" }},
@@ -1006,6 +1193,50 @@ fn build_tier1_html(tier1_json: &str, d2_src: &str) -> Result<String, String> {
     modeDiagramBtn.addEventListener("click", () => setDiagramMode(true));
     modeListBtn.addEventListener("click", () => setDiagramMode(false));
 
+    // Domains filtering
+    let hostCat = "all";
+    let hostQuery = "";
+    function renderHosts() {{
+      const body = document.getElementById("hostsBody");
+      body.replaceChildren();
+      const q = hostQuery.trim().toLowerCase();
+      const rows = DATA.publicHosts.filter(h => {{
+        const catOk = hostCat === "all" || h.category === hostCat;
+        const qOk = !q
+          || h.host.toLowerCase().includes(q)
+          || h.route.toLowerCase().includes(q)
+          || h.auth.toLowerCase().includes(q)
+          || h.target.toLowerCase().includes(q);
+        return catOk && qOk;
+      }});
+      document.getElementById("hostsCountLabel").textContent = `${{rows.length}} / ${{DATA.publicHostsCount}} shown`;
+      for (const h of rows) {{
+        const tr = document.createElement("tr");
+        const tdHost = el("td", "mono", h.host);
+        tdHost.setAttribute("data-label", "Host");
+        const tdCat = el("td", "");
+        tdCat.setAttribute("data-label", "Cat");
+        tdCat.append(el("span", "badge", h.category));
+        const tdRoute = el("td", "mono", h.route);
+        tdRoute.setAttribute("data-label", "Route");
+        const tdAuth = el("td", "mono", h.auth);
+        tdAuth.setAttribute("data-label", "Auth");
+        const tdTarget = el("td", "desc-cell", h.target);
+        tdTarget.setAttribute("data-label", "Target");
+        tr.append(tdHost, tdCat, tdRoute, tdAuth, tdTarget);
+        body.append(tr);
+      }}
+    }}
+    document.querySelectorAll("#hostCatPills button").forEach(btn => btn.addEventListener("click", () => {{
+      hostCat = btn.getAttribute("data-host-cat");
+      document.querySelectorAll("#hostCatPills button").forEach(x => x.classList.toggle("active", x === btn));
+      renderHosts();
+    }}));
+    document.getElementById("hostSearch").addEventListener("input", (ev) => {{
+      hostQuery = ev.target.value;
+      renderHosts();
+    }});
+
     // Tools filtering
     let cat = "all";
     let toolQuery = "";
@@ -1125,6 +1356,7 @@ fn build_tier1_html(tier1_json: &str, d2_src: &str) -> Result<String, String> {
     renderSvg();
     renderNodeList();
     renderInspector();
+    renderHosts();
     renderTools();
   </script>
 </body>
@@ -1179,9 +1411,22 @@ mod tests {
         assert!(PC_BRIDGE_TOOLS
             .iter()
             .any(|&(name, cat, _)| name == "pc.dsh_ask" && cat == "dsh"));
+        assert!(PUBLIC_HOSTS
+            .iter()
+            .any(|&(host, cat, _, _, _)| host == "app.example.invalid" && cat == "web"));
+        assert!(PUBLIC_HOSTS
+            .iter()
+            .any(|&(host, cat, _, _, _)| host == "pc-gw.example.invalid" && cat == "mcp"));
+        assert!(a["tier1-architecture.json"].contains("\"domainZone\": \"example.invalid\""));
+        assert!(a["tier1-architecture.json"].contains("\"app.example.invalid\""));
         assert!(a["tier1-architecture.json"].contains("\"hub.memory_upsert\""));
+        assert!(a["tier1-hub.d2"].contains("example.invalid"));
+        assert!(a["tier1-hub.d2"].contains("pc-gw.example.invalid"));
+        assert!(a["tier1-hub.d2"].contains("memory-mcp.example.invalid"));
         assert!(a["tier1-hub.d2"].contains("Native Pc Bridge MCP / HTTPS Bearer"));
         assert!(a["index.html"].contains("Native Pc Bridge MCP / HTTPS Bearer"));
+        assert!(a["index.html"].contains("tab-domains"));
+        assert!(a["index.html"].contains("Public Domain Zone: example.invalid"));
         assert!(!a["tier1-hub.d2"].contains("pc-cli (HTTPS Bearer)"));
         assert!(a["tier1-hub.d2"].contains("active_timers: 35 / failed: 0"));
         assert!(a["tier1-hub.d2"].contains("12 entities / 11 relations"));
