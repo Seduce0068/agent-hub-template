@@ -1,0 +1,199 @@
+use std::path::Path;
+
+const SENSITIVE_SEGMENTS: &[&str] = &[
+    "profile",
+    "secrets",
+    "secret",
+    "tokens",
+    "credentials",
+    ".ssh",
+    "private",
+    "tier2",
+];
+
+const SENSITIVE_SUFFIXES: &[&str] = &[".env", ".key", ".pem", ".crt", ".p12", ".pfx"];
+
+/// 読み取り・書き込み対象から除外すべきパスかどうか。
+pub fn is_sensitive_path(path: &Path) -> bool {
+    path.components().any(|component| {
+        let name = component.as_os_str().to_string_lossy().to_lowercase();
+        SENSITIVE_SEGMENTS.contains(&name.as_str())
+            || SENSITIVE_SUFFIXES
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+    })
+}
+
+/// Hub・ログへ出してはいけない文字列を含むかどうか。
+pub fn contains_sensitive_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if lower.contains("bearer ")
+        || lower.contains("authorization:")
+        || lower.contains("token=")
+        || lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("password=")
+    {
+        return true;
+    }
+    if text.contains("/home/") || text.contains("/Users/") {
+        return true;
+    }
+    looks_like_email(text) || contains_private_ipv4(text)
+}
+
+fn looks_like_email(text: &str) -> bool {
+    for word in text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+        if let Some(at) = word.find('@') {
+            let (local, domain) = word.split_at(at);
+            let domain = &domain[1..];
+            if !local.is_empty() && domain.contains('.') && !domain.starts_with('.') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) および
+/// CGNAT / RFC 6598 (`100.64.0.0/10`) のプライベート IPv4 を検知する。
+fn contains_private_ipv4(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        let end = i;
+
+        let prev_is_alnum = start > 0 && bytes[start - 1].is_ascii_alphanumeric();
+        let next_is_alnum = end < len && bytes[end].is_ascii_alphanumeric();
+        if prev_is_alnum || next_is_alnum {
+            continue;
+        }
+
+        let token = text[start..end].trim_end_matches('.');
+        if is_private_ipv4(token) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_private_ipv4(token: &str) -> bool {
+    let mut parts = token.split('.');
+    let Some(a) = parts.next().and_then(parse_ipv4_octet) else {
+        return false;
+    };
+    let Some(b) = parts.next().and_then(parse_ipv4_octet) else {
+        return false;
+    };
+    let Some(_) = parts.next().and_then(parse_ipv4_octet) else {
+        return false;
+    };
+    let Some(_) = parts.next().and_then(parse_ipv4_octet) else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+
+    a == 10
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 100 && (64..=127).contains(&b))
+}
+
+fn parse_ipv4_octet(part: &str) -> Option<u8> {
+    if part.is_empty() || part.len() > 3 || (part.len() > 1 && part.starts_with('0')) {
+        return None;
+    }
+    part.parse::<u8>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn rejects_profile_and_secret_paths() {
+        for path in [
+            "/home/user/.agents/profile/memo.md",
+            "/home/user/.config/app/.env",
+            "/home/user/secrets/key.txt",
+            "/home/user/.ssh/id_ed25519",
+            "/home/user/agent-hub/memory/tier2/memo.md",
+        ] {
+            assert!(is_sensitive_path(&PathBuf::from(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn accepts_normal_paths() {
+        for path in [
+            "/home/user/agent-hub/state/current.json",
+            "/home/user/.agents/AGENTS.md",
+            "/home/user/.config/opencode/AGENTS.md",
+        ] {
+            assert!(!is_sensitive_path(&PathBuf::from(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn rejects_sensitive_text() {
+        for text in [
+            "Authorization: Bearer abc",
+            "api_key=123",
+            "mail me at someone@example.com",
+            "path /home/user/agent-hub",
+        ] {
+            assert!(contains_sensitive_text(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_rfc1918_and_cgnat_private_ipv4() {
+        for text in [
+            "10.0.0.1",
+            "host=10.255.255.254:8080",
+            "http://172.16.0.1/status",
+            "peer 172.31.255.254.",
+            "lan (192.168.1.10)",
+            "tailscale 100.64.0.1",
+            "node=100.127.255.254",
+        ] {
+            assert!(contains_sensitive_text(text), "must reject: {text}");
+        }
+    }
+
+    #[test]
+    fn accepts_public_ipv4_loopback_and_versions() {
+        for text in [
+            "dsh=active repos=4 dirty=0 failed=0",
+            "forward_auth 127.0.0.1:14181",
+            "dns 1.1.1.1 and 8.8.8.8",
+            "boundary 172.15.255.255 and 172.32.0.1",
+            "cgnat boundary 100.63.255.255 and 100.128.0.1",
+            "version v10.0.0.1 and 10.0.1 and 192.168.1",
+            "invalid octet 10.0.0.256 or 192.168.01.1 or 10.0.0.1.2",
+            "schema_version: 1.0.0, dsh 0.2.3-alpha.3",
+        ] {
+            assert!(!contains_sensitive_text(text), "must accept: {text}");
+        }
+    }
+
+    #[test]
+    fn accepts_plain_summary() {
+        assert!(!contains_sensitive_text(
+            "dsh=active repos=4 dirty=0 failed=0"
+        ));
+    }
+}

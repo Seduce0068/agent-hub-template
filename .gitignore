@@ -1,0 +1,23 @@
+# secrets / local-only
+.env
+.env.*
+*.env
+secrets/
+*.key
+*.pem
+*token*
+*credential*
+*.log
+
+# Tier 2 (must never be committed)
+profile/
+memory/private/
+memory/tier2/
+
+# build artifacts
+collector/target/
+**/target/
+node_modules/
+state/*.tmp
+ledger/*.tmp
+.DS_Store

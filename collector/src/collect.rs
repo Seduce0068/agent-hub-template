@@ -1,0 +1,588 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::SystemTime;
+
+use chrono::{DateTime, Local, SecondsFormat};
+
+use crate::filter;
+use crate::model::{Harness, MemoryMcp, Repo, Snapshot, Systemd};
+
+const MAX_WALK_DEPTH: usize = 6;
+const MAX_WALK_FILES: u64 = 200_000;
+
+pub fn snapshot() -> Snapshot {
+    Snapshot {
+        generated_at: Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
+        harnesses: vec![dsh(), opencode(), t3()],
+        systemd: systemd_status(),
+        repos: repos(),
+        memory_mcp: memory_mcp(),
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+fn dsh() -> Harness {
+    let dir = home().join(".dsh/sessions");
+    dir_harness(
+        "dsh",
+        Some("dsh-web-agentrouter.service"),
+        Some(("dsh", &["--version"])),
+        &dir,
+        &has_extension("zstd"),
+    )
+}
+
+fn opencode() -> Harness {
+    let db = home().join(".local/share/opencode/opencode.db");
+    file_harness(
+        "opencode",
+        Some("opencode.service"),
+        Some(("opencode", &["--version"])),
+        &db,
+    )
+}
+
+fn t3() -> Harness {
+    let dir = home().join(".t3/userdata/logs");
+    dir_harness(
+        "t3",
+        None,
+        Some(("t3", &["--version"])),
+        &dir,
+        &has_extension("ndjson"),
+    )
+}
+
+fn has_extension(extension: &str) -> impl Fn(&Path) -> bool {
+    let extension = extension.to_ascii_lowercase();
+    move |path: &Path| {
+        path.extension()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase() == extension)
+            .unwrap_or(false)
+    }
+}
+
+fn dir_harness(
+    name: &str,
+    unit: Option<&str>,
+    version_cmd: Option<(&str, &[&str])>,
+    dir: &Path,
+    matcher: &dyn Fn(&Path) -> bool,
+) -> Harness {
+    let mut files = 0;
+    let mut bytes = 0;
+    let mut latest: Option<SystemTime> = None;
+    if dir.is_dir() && !filter::is_sensitive_path(dir) {
+        walk_stats(dir, matcher, 0, &mut files, &mut bytes, &mut latest);
+    }
+    Harness {
+        name: name.to_string(),
+        unit_active: unit.and_then(unit_active),
+        version: version_cmd.and_then(|(program, args)| version(program, args)),
+        data_files: files,
+        data_bytes: bytes,
+        latest_mtime: latest.map(mtime_rfc3339),
+    }
+}
+
+fn file_harness(
+    name: &str,
+    unit: Option<&str>,
+    version_cmd: Option<(&str, &[&str])>,
+    file: &Path,
+) -> Harness {
+    let mut harness = Harness {
+        name: name.to_string(),
+        unit_active: unit.and_then(unit_active),
+        version: version_cmd.and_then(|(program, args)| version(program, args)),
+        data_files: 0,
+        data_bytes: 0,
+        latest_mtime: None,
+    };
+    if file.is_file() && !filter::is_sensitive_path(file) {
+        if let Ok(metadata) = fs::metadata(file) {
+            harness.data_files = 1;
+            harness.data_bytes = metadata.len();
+            harness.latest_mtime = metadata.modified().ok().map(mtime_rfc3339);
+        }
+    }
+    harness
+}
+
+fn walk_stats(
+    dir: &Path,
+    matcher: &dyn Fn(&Path) -> bool,
+    depth: usize,
+    files: &mut u64,
+    bytes: &mut u64,
+    latest: &mut Option<SystemTime>,
+) {
+    if depth > MAX_WALK_DEPTH || *files >= MAX_WALK_FILES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if *files >= MAX_WALK_FILES {
+            return;
+        }
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            walk_stats(&path, matcher, depth + 1, files, bytes, latest);
+        } else if file_type.is_file() && matcher(&path) {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            *files += 1;
+            *bytes += metadata.len();
+            if let Ok(modified) = metadata.modified() {
+                if latest.is_none_or(|current| modified > current) {
+                    *latest = Some(modified);
+                }
+            }
+        }
+    }
+}
+
+fn mtime_rfc3339(time: SystemTime) -> String {
+    let local: DateTime<Local> = time.into();
+    local.to_rfc3339_opts(SecondsFormat::Secs, false)
+}
+
+fn unit_active(unit: &str) -> Option<String> {
+    let output = Command::new("systemctl")
+        .args(["--user", "is-active", unit])
+        .output()
+        .ok()?;
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    match state.as_str() {
+        "active" | "inactive" | "failed" | "activating" | "deactivating" => Some(state),
+        _ => None,
+    }
+}
+
+fn version(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    let line = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
+    if line.is_empty() || line.chars().count() > 80 || filter::contains_sensitive_text(&line) {
+        return None;
+    }
+    Some(line)
+}
+
+fn systemd_status() -> Systemd {
+    let failed_units = Command::new("systemctl")
+        .args([
+            "--user",
+            "list-units",
+            "--state=failed",
+            "--no-legend",
+            "--no-pager",
+        ])
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(parse_failed_unit)
+                .collect()
+        })
+        .unwrap_or_default();
+    let active_timers = Command::new("systemctl")
+        .args(["--user", "list-timers", "--no-legend", "--no-pager"])
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| line.contains(".timer"))
+                .count() as u64
+        })
+        .unwrap_or(0);
+    Systemd {
+        failed_units,
+        active_timers,
+    }
+}
+
+fn parse_failed_unit(line: &str) -> Option<String> {
+    let cleaned = line.trim().trim_start_matches(|character: char| {
+        character == '●' || character == '*' || character.is_whitespace()
+    });
+    let unit = cleaned.split_whitespace().next()?;
+    if unit.ends_with(".service")
+        || unit.ends_with(".timer")
+        || unit.ends_with(".socket")
+        || unit.ends_with(".scope")
+    {
+        Some(unit.to_string())
+    } else {
+        None
+    }
+}
+
+fn repos() -> Vec<Repo> {
+    let home = home();
+    let specs = [
+        (
+            "policy-discussion",
+            home.join("work/public-notes"),
+        ),
+        ("agents", home.join(".agents")),
+        ("opencode-config", home.join(".config/opencode")),
+        ("muse-hub", home.join("muse-hub")),
+    ];
+    specs
+        .into_iter()
+        .filter_map(|(name, path)| repo_status(name, &path))
+        .collect()
+}
+
+fn repo_status(name: &str, path: &Path) -> Option<Repo> {
+    if !path.join(".git").exists() || filter::is_sensitive_path(path) {
+        return None;
+    }
+    let branch = git(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let head = git(path, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    let dirty = git(path, &["status", "--porcelain"])
+        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count() as u64)
+        .unwrap_or(0);
+    let (ahead, behind) = git(
+        path,
+        &["rev-list", "--left-right", "--count", "@{u}...HEAD"],
+    )
+    .map(|text| parse_counts(&text))
+    .unwrap_or((0, 0));
+    Some(Repo {
+        name: name.to_string(),
+        branch,
+        dirty,
+        ahead,
+        behind,
+        head,
+    })
+}
+
+fn git(path: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// `git rev-list --left-right --count @{u}...HEAD` の "behind\tahead" を解釈する。
+pub(crate) fn parse_counts(raw: &str) -> (u64, u64) {
+    let mut parts = raw.split_whitespace();
+    let behind = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let ahead = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    (ahead, behind)
+}
+
+/// Memory MCP の最終更新日時を Tier 1 の鮮度指標として読む。
+/// 認証トークンは fnox (age) から取得（未設定時のみ ~/.dsh/.env へフォールバック）し、argv には出さない（curl 設定は stdin）。
+fn memory_mcp() -> MemoryMcp {
+    let checked_at = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
+    let mut status = MemoryMcp {
+        reachable: false,
+        entities: 0,
+        relations: 0,
+        last_updated: None,
+        checked_at,
+    };
+    let Some(url) = memory_mcp_url() else {
+        eprintln!("hub-collect: memory_mcp skipped (reason=missing_url)");
+        return status;
+    };
+    let Some(token) = memory_token() else {
+        eprintln!("hub-collect: memory_mcp skipped (reason=missing_token)");
+        return status;
+    };
+    let body = match fetch_memory_graph(&url, &token) {
+        Ok(body) => body,
+        Err(reason) => {
+            eprintln!("hub-collect: memory_mcp failed (reason={reason})");
+            return status;
+        }
+    };
+    if let Some((entities, relations, last_updated)) = parse_memory_graph(&body) {
+        status.reachable = true;
+        status.entities = entities;
+        status.relations = relations;
+        status.last_updated = last_updated;
+    } else {
+        eprintln!("hub-collect: memory_mcp failed (reason=invalid_payload)");
+    }
+    status
+}
+
+fn memory_mcp_url() -> Option<String> {
+    if let Ok(raw) = std::env::var("MEMORY_MCP_URL") {
+        if let Some(url) = normalize_non_empty(&raw) {
+            return Some(url);
+        }
+    }
+    fnox_get("MEMORY_MCP_URL")
+}
+
+fn memory_token() -> Option<String> {
+    if let Some(token) = fnox_get("MEMORY_TOKEN") {
+        return Some(token);
+    }
+    env_file_memory_token(&home().join(".dsh/.env"))
+}
+
+fn fnox_get(key: &str) -> Option<String> {
+    let shim = home().join(".local/share/mise/shims/fnox");
+    let candidates: [&Path; 2] = [shim.as_path(), Path::new("fnox")];
+    for bin in candidates {
+        let Ok(output) = Command::new(bin).args(["get", key]).output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        if let Some(value) = parse_fnox_stdout(&output.stdout) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn normalize_non_empty(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn parse_fnox_stdout(stdout: &[u8]) -> Option<String> {
+    normalize_non_empty(&String::from_utf8_lossy(stdout))
+}
+
+fn env_file_memory_token(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    parse_env_token(&text)
+}
+
+fn strip_matching_quotes(value: &str) -> &str {
+    if value.len() >= 2
+        && ((value.starts_with('"') && value.ends_with('"'))
+            || (value.starts_with('\'') && value.ends_with('\'')))
+    {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    }
+}
+
+fn parse_env_token(text: &str) -> Option<String> {
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("MEMORY_TOKEN=") {
+            let value = strip_matching_quotes(value.trim()).trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn build_curl_config(url: &str, token: &str, body: &str) -> Result<String, &'static str> {
+    if url.trim().is_empty() || url.contains(['\r', '\n']) {
+        return Err("invalid_url");
+    }
+    if token.trim().is_empty() || token.contains(['\r', '\n']) {
+        return Err("invalid_token");
+    }
+    let escaped_url = escape_curl_config(url);
+    let escaped_token = escape_curl_config(token);
+    let escaped_body = escape_curl_config(body);
+    Ok(format!(
+        "url = \"{escaped_url}\"\nheader = \"Authorization: Bearer {escaped_token}\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json, text/event-stream\"\ndata = \"{escaped_body}\"\nsilent\nshow-error\nmax-time = 10\n"
+    ))
+}
+
+fn fetch_memory_graph(url: &str, token: &str) -> Result<String, &'static str> {
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_graph","arguments":{}}}"#;
+    let config = build_curl_config(url, token, body)?;
+    let mut child = Command::new("curl")
+        .args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "curl_spawn_failed")?;
+    child
+        .stdin
+        .as_mut()
+        .ok_or("curl_stdin_unavailable")?
+        .write_all(config.as_bytes())
+        .map_err(|_| "curl_stdin_write_failed")?;
+    let output = child.wait_with_output().map_err(|_| "curl_wait_failed")?;
+    if !output.status.success() {
+        return Err("curl_exit_nonzero");
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+fn escape_curl_config(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// JSON-RPC 応答（必要なら SSE）から graph の件数と last_updated を取り出す。
+pub(crate) fn parse_memory_graph(raw: &str) -> Option<(u64, u64, Option<String>)> {
+    let text = if raw.trim_start().starts_with("data:") {
+        raw.lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .next_back()?
+            .trim()
+    } else {
+        raw.trim()
+    };
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let graph_text = value
+        .get("result")?
+        .get("content")?
+        .as_array()?
+        .first()?
+        .get("text")?
+        .as_str()?;
+    let graph: serde_json::Value = serde_json::from_str(graph_text).ok()?;
+    let entities = graph.get("entities")?.as_array()?;
+    let relations = graph
+        .get("relations")
+        .and_then(|value| value.as_array())
+        .map(|value| value.len())
+        .unwrap_or(0) as u64;
+    let mut last_updated = None;
+    for entity in entities {
+        if entity.get("name").and_then(|value| value.as_str()) == Some("memory-mcp-meta") {
+            if let Some(observations) = entity
+                .get("observations")
+                .and_then(|value| value.as_array())
+            {
+                for observation in observations {
+                    if let Some(rest) = observation
+                        .as_str()
+                        .and_then(|value| value.strip_prefix("last_updated: "))
+                    {
+                        last_updated = Some(rest.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Some((entities.len() as u64, relations, last_updated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ahead_behind() {
+        assert_eq!(parse_counts("3\t7"), (7, 3));
+        assert_eq!(parse_counts("0\t0"), (0, 0));
+        assert_eq!(parse_counts("bad"), (0, 0));
+    }
+
+    #[test]
+    fn parses_failed_units() {
+        assert_eq!(
+            parse_failed_unit("● foo.service loaded failed failed Foo"),
+            Some("foo.service".to_string())
+        );
+        assert_eq!(parse_failed_unit(""), None);
+    }
+
+    #[test]
+    fn parses_memory_graph_payload() {
+        let raw = r#"{"result":{"content":[{"type":"text","text":"{\"entities\":[{\"name\":\"memory-mcp-meta\",\"observations\":[\"last_updated: 2026-12-12T12:24:45+09:00\"]}],\"relations\":[]}"}]}}"#;
+        assert_eq!(
+            parse_memory_graph(raw),
+            Some((1, 0, Some("2026-12-12T12:24:45+09:00".to_string())))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_memory_payload() {
+        assert_eq!(parse_memory_graph("{}"), None);
+        assert_eq!(parse_memory_graph("not json"), None);
+    }
+
+    #[test]
+    fn parses_fnox_and_env_token_outputs() {
+        assert_eq!(parse_fnox_stdout(b"tok_123\n"), Some("tok_123".to_string()));
+        assert_eq!(parse_fnox_stdout(b"   \n"), None);
+        assert_eq!(
+            parse_env_token("OTHER=1\nMEMORY_TOKEN=abc\n"),
+            Some("abc".to_string())
+        );
+        assert_eq!(
+            parse_env_token("MEMORY_TOKEN=\"quoted_abc\"\n"),
+            Some("quoted_abc".to_string())
+        );
+        assert_eq!(
+            parse_env_token("MEMORY_TOKEN='single_abc'\n"),
+            Some("single_abc".to_string())
+        );
+        assert_eq!(parse_env_token("MEMORY_TOKEN=\"\"\n"), None);
+        assert_eq!(parse_env_token("MEMORY_TOKEN=   \n"), None);
+    }
+
+    #[test]
+    fn curl_config_rejects_newlines_and_escapes_token() {
+        assert_eq!(
+            build_curl_config("https://example.invalid/mcp", "tok\nheader = \"x\"", "{}"),
+            Err("invalid_token")
+        );
+        assert_eq!(
+            build_curl_config("https://example.invalid/mcp", "tok\r\ninject", "{}"),
+            Err("invalid_token")
+        );
+        assert_eq!(
+            build_curl_config("https://example.invalid/mcp\nurl=evil", "tok", "{}"),
+            Err("invalid_url")
+        );
+        let config =
+            build_curl_config("https://example.invalid/mcp", "tok\"\\123", "{}").expect("config");
+        assert!(config.contains("header = \"Authorization: Bearer tok\\\"\\\\123\""));
+    }
+
+    #[test]
+    fn rfc3339_uses_explicit_offset_instead_of_z() {
+        let ts = mtime_rfc3339(SystemTime::UNIX_EPOCH);
+        assert!(!ts.ends_with('Z'));
+        assert!(ts.contains('+') || ts.rsplit('T').next().is_some_and(|t| t.contains('-')));
+    }
+}
