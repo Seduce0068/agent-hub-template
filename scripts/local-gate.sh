@@ -21,6 +21,9 @@ cargo clippy --manifest-path collector/Cargo.toml --all-targets -- -D warnings
 echo "[local-gate] cargo test"
 cargo test --manifest-path collector/Cargo.toml
 
+echo "[local-gate] collect snapshot"
+cargo run --quiet --locked --manifest-path collector/Cargo.toml
+
 echo "[local-gate] tier1 architecture freshness check"
 cargo run --quiet --locked --manifest-path collector/Cargo.toml -- --render-arch --hub . --check
 

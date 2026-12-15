@@ -22,3 +22,19 @@ state/*.tmp
 ledger/*.tmp
 .DS_Store
 .serena/
+
+# 生成スナップショット（collector が生成。Private 実運用で追跡する場合は negation で明示）
+state/current.json
+state/context.md
+ledger/*.jsonl
+architecture/tier1-architecture.json
+architecture/tier1-hub.d2
+architecture/index.html
+
+# 資格情報ファイル
+*.crt
+*.p12
+*.pfx
+id_*
+.netrc
+*secret*
