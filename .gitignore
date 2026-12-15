@@ -21,3 +21,4 @@ node_modules/
 state/*.tmp
 ledger/*.tmp
 .DS_Store
+.serena/

@@ -9,6 +9,52 @@
 - `state/current.example.json`: 状態スナップショットのスキーマ例
 - `memory/` / `architecture/`: 運用ランブック・生成物配置ディレクトリ（実運用時は Private リポジトリでの利用を推奨）
 
+## 機密ティアの境界
+
+| ティア | 内容 | 扱い |
+| --- | --- | --- |
+| Tier 0（Public） | 共通行動規範・共通スキル・MCP テンプレート | 別リポジトリ（`Seduce0068/agents`）が正本。ここには置かない |
+| Tier 1（Private） | 実行履歴・進行中タスク・技術/運用記憶 | ここが正本。秘密値と PII は禁止 |
+| Tier 2（Restricted） | 氏名・居住地・家族・健康・食事・家計などの生活情報 | 一切置かない・同期しない |
+
+- トークン・API キー・Cookie・パスワード・`.env` の内容・個人特定情報を書かない。
+- ローカル絶対パス・ホスト名・プライベート IP を書かない。リポジトリは論理名で表す。
+
+## 実運用での構成
+
+| パス | 内容 |
+| --- | --- |
+| `ledger/YYYY-MM.jsonl` | 実行履歴の追記ログ（1行1イベント、追記専用） |
+| `state/current.json` | 現在のスナップショット（ハーネス稼働・systemd・主要リポ・Memory MCP鮮度） |
+| `state/context.md` | 人間とAIが共用する現在状況サマリ（生成器が更新） |
+| `memory/` | Tier 1 の共有ナレッジ（1トピック1Markdown） |
+| `architecture/` | 決定論構成図（生成物） |
+| `collector/` | 読み取り専用のRust日次コレクタ・構成図生成器 |
+| `scripts/` | ローカルゲートおよび構成図生成ラッパー |
+
+## スキーマ概要
+
+- `ledger/YYYY-MM.jsonl`: 1行1JSON。必須キー `ts` / `harness` / `repo` / `action` / `status` / `summary` / `ref`。
+  `ts` はRFC 3339でオフセット必須（`Z` は使わない）。
+- `state/current.json`: `generated_at`、`harnesses`（name/unit_active/version/data_files/data_bytes/latest_mtime）、
+  `systemd`（failed_units/active_timers）、`repos`（name/branch/dirty/ahead/behind/head）、
+  `memory_mcp`（reachable/entities/relations/last_updated/checked_at）。具体例は `state/current.example.json` を参照。
+
+## 運用手順
+
+```bash
+# 初回のみ: pre-push ローカルゲートを有効化
+git config core.hooksPath .githooks
+
+# ローカル収集（読み取り専用）
+cargo run --manifest-path collector/Cargo.toml -- --hub .
+
+# ローカルゲート（betterleaks / fmt / clippy / test / architecture freshness）
+bash scripts/local-gate.sh
+```
+
+日次実行は systemd user のタイマーで担う（PC側で設定）。
+
 ## ライセンス
 
 [AGPL-3.0-or-later](./LICENSE)

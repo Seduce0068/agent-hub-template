@@ -1,10 +1,35 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-01-01T00:00:00Z",
+  "generated_at": "2026-01-01T00:00:00+09:00",
   "harnesses": [
-    "dsh",
-    "opencode",
-    "gemini"
+    {
+      "name": "dsh",
+      "unit_active": true,
+      "version": "0.0.0",
+      "data_files": 0,
+      "data_bytes": 0,
+      "latest_mtime": "2026-01-01T00:00:00+09:00"
+    }
   ],
-  "repos": []
+  "systemd": {
+    "failed_units": [],
+    "active_timers": []
+  },
+  "repos": [
+    {
+      "name": "example-repo",
+      "branch": "main",
+      "dirty": 0,
+      "ahead": 0,
+      "behind": 0,
+      "head": "0000000"
+    }
+  ],
+  "memory_mcp": {
+    "reachable": true,
+    "entities": 0,
+    "relations": 0,
+    "last_updated": "2026-01-01T00:00:00+09:00",
+    "checked_at": "2026-01-01T00:00:00+09:00"
+  }
 }
