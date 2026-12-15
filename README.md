@@ -58,3 +58,8 @@ bash scripts/local-gate.sh
 ## ライセンス
 
 [AGPL-3.0-or-later](./LICENSE)
+
+## 秘密情報の置き方
+
+- Memory MCP トークンは fnox 等の秘密管理を推奨します。systemd から渡す場合は `EnvironmentFile=` でリポジトリ外のファイル（0600）を参照してください。
+- リポジトリ内にトークンや `.env` を置かないでください。平文 `.env` フォールバックは緊急用とし、通常は使わないでください。

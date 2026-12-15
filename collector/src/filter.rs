@@ -47,6 +47,15 @@ pub fn contains_sensitive_text(text: &str) -> bool {
         || lower.contains("api_key")
         || lower.contains("apikey")
         || lower.contains("password=")
+        || lower.contains("cookie:")
+        || lower.contains("secret_key=")
+        || lower.contains("secret-key=")
+        || lower.contains("password =")
+        || lower.contains("token =")
+        || lower.contains("sk-")
+        || lower.contains("AIza")
+        || lower.contains("xoxb-")
+        || lower.contains("eyj")
     {
         return true;
     }
