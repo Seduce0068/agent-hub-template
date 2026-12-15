@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# pre-push ローカルゲート: scripts/local-gate.sh を実行する。
+# 有効化は初回のみ `git config core.hooksPath .githooks`（README 運用手順）。
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+exec bash "$root/scripts/local-gate.sh"
