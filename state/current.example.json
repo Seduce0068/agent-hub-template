@@ -1,10 +1,9 @@
 {
-  "schema_version": 1,
   "generated_at": "2026-01-01T00:00:00+09:00",
   "harnesses": [
     {
       "name": "dsh",
-      "unit_active": true,
+      "unit_active": "active",
       "version": "0.0.0",
       "data_files": 0,
       "data_bytes": 0,
@@ -13,7 +12,7 @@
   ],
   "systemd": {
     "failed_units": [],
-    "active_timers": []
+    "active_timers": 0
   },
   "repos": [
     {
