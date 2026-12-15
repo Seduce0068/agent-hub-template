@@ -143,6 +143,14 @@ fn append_ledger(hub: &Path, snapshot: &Snapshot) -> Result<(), String> {
         .generated_at
         .get(0..7)
         .ok_or("generated_at is not RFC 3339")?;
+    let month_bytes = month.as_bytes();
+    let month_num: u32 = month.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(0);
+    if !(month_bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        && month_bytes[4] == b'-'
+        && (1..=12).contains(&month_num))
+    {
+        return Err("generated_at is not RFC 3339".to_string());
+    }
     let dsh_state = snapshot
         .harnesses
         .iter()
@@ -268,6 +276,18 @@ mod tests {
         .expect("seed sensitive memo");
         assert!(write_all(&dir, &sample()).is_err());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_ledger_rejects_traversal_generated_at() {
+        let dir =
+            std::env::temp_dir().join(format!("hub-ledger-traversal-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create dir");
+        let mut snap = sample();
+        snap.generated_at = "../../evil".to_string();
+        assert!(append_ledger(&dir, &snap).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
