@@ -13,6 +13,13 @@ const SENSITIVE_SEGMENTS: &[&str] = &[
 
 const SENSITIVE_SUFFIXES: &[&str] = &[".env", ".key", ".pem", ".crt", ".p12", ".pfx"];
 
+/// コンポーネント名に部分一致したら機密とみなす断片
+/// （`secrets.txt` / `tokens.ndjson` / `credentials.yaml` 等を取りこぼさない）。
+const SENSITIVE_NAME_PARTS: &[&str] = &["secret", "credential", "token"];
+
+/// 拡張子に依存しない鍵ファイル名。
+const SENSITIVE_FILENAMES: &[&str] = &["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".netrc"];
+
 const SYSTEMD_UNIT_SUFFIXES: &[&str] = &[
     ".service",
     ".timer",
@@ -35,28 +42,47 @@ pub fn is_sensitive_path(path: &Path) -> bool {
             || SENSITIVE_SUFFIXES
                 .iter()
                 .any(|suffix| name.ends_with(suffix))
+            || name.starts_with(".env")
+            || SENSITIVE_NAME_PARTS.iter().any(|part| name.contains(part))
+            || SENSITIVE_FILENAMES.contains(&name.as_str())
     })
 }
+
+/// ラベル付き資格情報の検出マーカー（小文字化した本文に対して検査する）。
+/// `:` と `=` の両方の区切り、`-` / `_` の両表記を対象にする。
+const SENSITIVE_MARKERS: &[&str] = &[
+    "bearer ",
+    "authorization:",
+    "authorization=",
+    "proxy-authorization:",
+    "proxy-authorization=",
+    "token=",
+    "token:",
+    "api_key",
+    "api-key",
+    "apikey",
+    "x-api-key",
+    "password=",
+    "password:",
+    "passwd=",
+    "passwd:",
+    "client_secret",
+    "client-secret",
+    "secret=",
+    "secret:",
+    "-----begin ",
+];
 
 /// Hub・ログへ出してはいけない文字列を含むかどうか。
 pub fn contains_sensitive_text(text: &str) -> bool {
     let lower = text.to_lowercase();
-    if lower.contains("bearer ")
-        || lower.contains("authorization:")
-        || lower.contains("token=")
-        || lower.contains("api_key")
-        || lower.contains("apikey")
-        || lower.contains("password=")
-        || lower.contains("cookie:")
-        || lower.contains("secret_key=")
-        || lower.contains("secret-key=")
-        || lower.contains("password =")
-        || lower.contains("token =")
-        || lower.contains("sk-")
-        || lower.contains("AIza")
-        || lower.contains("xoxb-")
-        || lower.contains("eyj")
+    if SENSITIVE_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
     {
+        return true;
+    }
+    if text.contains("ghp_") || text.contains("github_pat_") || text.contains("AKIA") {
         return true;
     }
     if text.contains("/home/") || text.contains("/Users/") {
@@ -262,6 +288,35 @@ mod tests {
             "schema_version: 1.0.0, dsh 0.2.3-alpha.3",
         ] {
             assert!(!contains_sensitive_text(text), "must accept: {text}");
+        }
+    }
+
+    #[test]
+    fn rejects_sensitive_path_variants() {
+        for path in [
+            "/home/user/docs/secrets.txt",
+            "/home/user/.config/app/.env.local",
+            "/home/user/.config/app/.env.production",
+            "/home/user/data/tokens.ndjson",
+            "/home/user/config/credentials.yaml",
+            "/home/user/.ssh/id_rsa",
+            "/home/user/.netrc",
+        ] {
+            assert!(is_sensitive_path(&PathBuf::from(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn rejects_sensitive_text_label_variants() {
+        for text in [
+            "X-Api-Key: abc123",
+            "token: abc123",
+            "client_secret=abc123",
+            "password: abc123",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "ghp_exampletokenvalue",
+        ] {
+            assert!(contains_sensitive_text(text), "{text}");
         }
     }
 
