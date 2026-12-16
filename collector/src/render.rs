@@ -165,7 +165,17 @@ fn append_ledger(hub: &Path, snapshot: &Snapshot) -> Result<(), String> {
         dirty_total,
         snapshot.systemd.failed_units.len(),
     );
-    let status = if snapshot.systemd.failed_units.is_empty() {
+    let inactive_harnesses: Vec<&str> = snapshot
+        .harnesses
+        .iter()
+        .filter(|harness| harness.unit_active.as_deref() != Some("active"))
+        .map(|harness| harness.name.as_str())
+        .collect();
+    let memory_reachable = snapshot.memory_mcp.reachable;
+    let status = if snapshot.systemd.failed_units.is_empty()
+        && memory_reachable
+        && inactive_harnesses.is_empty()
+    {
         "ok"
     } else {
         "warn"
@@ -178,6 +188,8 @@ fn append_ledger(hub: &Path, snapshot: &Snapshot) -> Result<(), String> {
         "status": status,
         "summary": summary,
         "ref": "",
+        "memory_reachable": memory_reachable,
+        "inactive_harnesses": inactive_harnesses,
     });
     let line =
         serde_json::to_string(&entry).map_err(|error| format!("serialize ledger: {error}"))?;
@@ -228,6 +240,30 @@ mod tests {
                 head: "abc1234".to_string(),
             }],
         }
+    }
+
+    #[test]
+    fn ledger_status_warns_when_memory_unreachable_or_harness_inactive() {
+        let dir = std::env::temp_dir().join(format!("hub-ledger-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut snap = sample();
+        snap.memory_mcp.reachable = false;
+        snap.harnesses.push(Harness {
+            name: "t3".to_string(),
+            unit_active: Some("inactive".to_string()),
+            version: None,
+            data_files: 0,
+            data_bytes: 0,
+            latest_mtime: None,
+        });
+        write_all(&dir, &snap).expect("write_all");
+        let text = fs::read_to_string(dir.join("ledger/2026-12.jsonl")).expect("ledger");
+        let last = text.lines().last().expect("line");
+        let value: serde_json::Value = serde_json::from_str(last).expect("json");
+        assert_eq!(value["status"], "warn");
+        assert_eq!(value["memory_reachable"], false);
+        assert_eq!(value["inactive_harnesses"][0], "t3");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
