@@ -63,4 +63,4 @@ Tier: 1
 
 - 設計: `Policy_discussion_casualconversation` の
   `notes/2026-12-11-multi-harness-unified-hub.md`
-- Antigravity 運用: （本テンプレートには同梱しない運用メモ）
+- Antigravity 運用: `memory/antigravity-cli-operations.md`

@@ -14,4 +14,5 @@ rust-script scripts/gen-tier1-arch.rs --hub-root . --check
 
 # D2 -> SVG レンダリング
 d2 --layout=elk --theme=200 architecture/tier1-hub.d2 architecture/tier1-hub.svg
+# SVG は手動レンダリングの生成物であり、リポジトリでは管理対象外（鮮度チェック対象は json / d2 / index.html）
 ```

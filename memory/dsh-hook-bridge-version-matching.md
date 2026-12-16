@@ -53,4 +53,4 @@ Tier: 1
 
 - 2026-12-15 検証: DSH 0.3.0-rc.2 + hooks-claude-code 0.3.0-rc.2 で、`echo` は `pass`、
   `git reset --hard` は `ask` になり、`--approval-policy never` では承認拒否されることを確認。
-- 既存の運用メモ: （本テンプレートには同梱しない運用メモ）
+- 既存の運用メモ: `memory/dsh-opencode-troubleshooting.md`
