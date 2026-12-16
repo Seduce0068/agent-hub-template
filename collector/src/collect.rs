@@ -74,9 +74,26 @@ fn t3() -> Harness {
     )
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
 fn resolve_program(home: &Path, name: &str) -> PathBuf {
+    if home.as_os_str().is_empty() {
+        return PathBuf::from(name);
+    }
     let local_bin = home.join(".local/bin").join(name);
-    if local_bin.is_file() {
+    if is_executable_file(&local_bin) {
         local_bin
     } else {
         PathBuf::from(name)
@@ -702,7 +719,20 @@ mod tests {
         fs::create_dir_all(&bin_dir).expect("create local bin");
         let agy_bin = bin_dir.join("agy");
         fs::write(&agy_bin, b"#!/bin/sh\n").expect("write fake bin");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o644))
+                .expect("set non-exec perms");
+            assert_eq!(
+                resolve_program(&fake_home.path, "agy"),
+                PathBuf::from("agy")
+            );
+            fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o755))
+                .expect("set exec perms");
+        }
         assert_eq!(resolve_program(&fake_home.path, "agy"), agy_bin);
+        assert_eq!(resolve_program(Path::new(""), "agy"), PathBuf::from("agy"));
     }
 
     #[test]
