@@ -3,6 +3,7 @@ name: rust-gates
 on:
   workflow_dispatch:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -14,15 +15,16 @@ concurrency:
 
 jobs:
   collector:
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@9be8bfed02b5ade14b7bb10718da4fd84c06b1de # v1
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@06b247536d0d939483657498d53da9086fb9525f # main (v1)
     with:
       working_directory: collector
       locked: true
 
   arch-freshness:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
