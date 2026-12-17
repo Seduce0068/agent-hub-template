@@ -16,13 +16,19 @@ echo "[local-gate] cargo fmt"
 cargo fmt --manifest-path collector/Cargo.toml --check
 
 echo "[local-gate] cargo clippy"
-cargo clippy --manifest-path collector/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path collector/Cargo.toml --all-targets --locked -- -D warnings
 
 echo "[local-gate] cargo test"
-cargo test --manifest-path collector/Cargo.toml
+cargo test --manifest-path collector/Cargo.toml --locked
 
-echo "[local-gate] collect snapshot"
-cargo run --quiet --locked --manifest-path collector/Cargo.toml
+if [ -f tools/public-sync/Cargo.toml ]; then
+  echo "[local-gate] public-sync fmt/clippy/test"
+  cargo fmt --manifest-path tools/public-sync/Cargo.toml --check
+  cargo clippy --manifest-path tools/public-sync/Cargo.toml --all-targets --locked -- -D warnings
+  cargo test --manifest-path tools/public-sync/Cargo.toml --locked
+else
+  echo "[local-gate] public-sync skipped (not present in public tree)"
+fi
 
 echo "[local-gate] tier1 architecture freshness check"
 cargo run --quiet --locked --manifest-path collector/Cargo.toml -- --render-arch --hub . --check

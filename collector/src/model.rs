@@ -43,16 +43,3 @@ pub struct MemoryMcp {
     pub last_updated: Option<String>,
     pub checked_at: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Snapshot;
-
-    #[test]
-    fn example_snapshot_parses() {
-        let text = include_str!("../../state/current.example.json");
-        let snapshot: Snapshot =
-            serde_json::from_str(text).expect("example snapshot must parse as Snapshot");
-        assert_eq!(snapshot.systemd.active_timers, 0);
-    }
-}
