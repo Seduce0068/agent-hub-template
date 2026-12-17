@@ -286,10 +286,7 @@ fn parse_failed_unit(line: &str) -> Option<String> {
 fn repos() -> Vec<Repo> {
     let home = home();
     let specs = [
-        (
-            "policy-discussion",
-            home.join("work/public-notes"),
-        ),
+        ("policy-discussion", home.join("work/public-notes")),
         ("agents", home.join(".agents")),
         ("opencode-config", home.join(".config/opencode")),
         ("muse-hub", home.join("muse-hub")),
@@ -394,10 +391,34 @@ fn memory_mcp() -> MemoryMcp {
 fn memory_mcp_url() -> Option<String> {
     if let Ok(raw) = std::env::var("MEMORY_MCP_URL") {
         if let Some(url) = normalize_non_empty(&raw) {
-            return Some(url);
+            if is_allowed_memory_mcp_url(&url) {
+                return Some(url);
+            }
+            eprintln!("hub-collect: memory_mcp skipped (reason=url_not_allowed)");
+            return None;
         }
     }
-    fnox_get("MEMORY_MCP_URL")
+    fnox_get("MEMORY_MCP_URL").filter(|url| is_allowed_memory_mcp_url(url))
+}
+
+/// Bearer トークンを送ってよい URL は https、または loopback への http のみ。
+fn is_allowed_memory_mcp_url(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if let Some(stripped) = authority.strip_prefix('[') {
+        match stripped.find(']') {
+            Some(end) => &authority[..end + 2],
+            None => return false,
+        }
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
 fn memory_token() -> Option<String> {
@@ -648,6 +669,17 @@ mod tests {
         let config =
             build_curl_config("https://example.invalid/mcp", "tok\"\\123", "{}").expect("config");
         assert!(config.contains("header = \"Authorization: Bearer tok\\\"\\\\123\""));
+    }
+
+    #[test]
+    fn memory_mcp_url_allows_only_https_or_loopback_http() {
+        assert!(is_allowed_memory_mcp_url("https://memory.example.com/mcp"));
+        assert!(is_allowed_memory_mcp_url("http://127.0.0.1:8911/mcp"));
+        assert!(is_allowed_memory_mcp_url("http://localhost:8911/mcp"));
+        assert!(!is_allowed_memory_mcp_url("http://memory.example.com/mcp"));
+        assert!(!is_allowed_memory_mcp_url(
+            "http://127.0.0.1.evil.example/mcp"
+        ));
     }
 
     #[test]
