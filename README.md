@@ -1,20 +1,22 @@
 # agent-hub-template
 
 複数 AI コーディングハーネス（DSH / OpenCode / Gemini 等）のローカル状態・アーキテクチャスナップショットを集約する `agent-hub` の汎用テンプレートです。
+コントリビュータ・AI エージェント向け規約は [AGENTS.md](AGENTS.md) を参照してください。
 
 ## 構成
 
 - `collector/`: ローカルリポジトリ・ハーネス状態を集計し、スナップショットおよびアーキテクチャ図を生成する Rust クレート（プライベート IP フィルタ付き）
 - `scripts/gen-tier1-arch.rs`: アーキテクチャスナップショット生成スクリプト
+- `scripts/local-gate.sh` / `.githooks/pre-push`: ローカル検証ゲート（betterleaks / fmt / clippy / test / architecture freshness）
 - `state/current.example.json`: 状態スナップショットのスキーマ例
-- `memory/` / `architecture/`: 運用ランブック・生成物配置ディレクトリ（実運用時は Private リポジトリでの利用を推奨）
+- `memory/`（[memory/README.md](memory/README.md)） / `architecture/`（[architecture/README.md](architecture/README.md)）: 運用ランブック・生成物配置ディレクトリ（実運用時は Private リポジトリでの利用を推奨）
 
 ## 機密ティアの境界
 
 | ティア | 内容 | 扱い |
 | --- | --- | --- |
 | Tier 0（Public） | 共通行動規範・共通スキル・MCP テンプレート | 別リポジトリ（`Seduce0068/agents-template`）が公開テンプレート正本。ここには置かない |
-| Tier 1（Private） | 実行履歴・進行中タスク・技術/運用記憶 | ここが正本。秘密値と PII は禁止 |
+| Tier 1（Private） | 実行履歴・進行中タスク・技術/運用記憶 | 実運用する Private リポジトリ側が正本。秘密値と PII は禁止 |
 | Tier 2（Restricted） | 氏名・居住地・家族・健康・食事・家計などの生活情報 | 一切置かない・同期しない |
 
 - トークン・API キー・Cookie・パスワード・`.env` の内容・個人特定情報を書かない。
