@@ -21,12 +21,20 @@ cargo clippy --manifest-path collector/Cargo.toml --all-targets --locked -- -D w
 echo "[local-gate] cargo test"
 cargo test --manifest-path collector/Cargo.toml --locked
 
-echo "[local-gate] public-sync fmt/clippy/test"
-cargo fmt --manifest-path tools/public-sync/Cargo.toml --check
-cargo clippy --manifest-path tools/public-sync/Cargo.toml --all-targets --locked -- -D warnings
-cargo test --manifest-path tools/public-sync/Cargo.toml --locked
+if [ -f tools/public-sync/Cargo.toml ]; then
+  echo "[local-gate] public-sync fmt/clippy/test"
+  cargo fmt --manifest-path tools/public-sync/Cargo.toml --check
+  cargo clippy --manifest-path tools/public-sync/Cargo.toml --all-targets --locked -- -D warnings
+  cargo test --manifest-path tools/public-sync/Cargo.toml --locked
+else
+  echo "[local-gate] tools/public-sync absent (public template); skipping public-sync checks"
+fi
 
-echo "[local-gate] tier1 architecture freshness check"
-cargo run --quiet --locked --manifest-path collector/Cargo.toml -- --render-arch --hub . --check
+if [ -f state/current.json ]; then
+  echo "[local-gate] tier1 architecture freshness check"
+  cargo run --quiet --locked --manifest-path collector/Cargo.toml -- --render-arch --hub . --check
+else
+  echo "[local-gate] state/current.json absent (public template); skipping tier1 architecture freshness check"
+fi
 
 echo "[local-gate] ok"
