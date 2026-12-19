@@ -16,7 +16,7 @@ This is a **public template repository**. Never commit:
 
 ## Upstream Sync & Drift Prevention
 
-- Upstream private source: `Seduce0068/agent-hub` (synced via `public-sync`).
+- Upstream private source (synced via `public-sync`).
 - Keep `state/current.example.json` and `README.md` schema descriptions aligned with `collector/src/model.rs`.
 - Pin reusable workflows in `.github/workflows/*.yml` to full 40-char commit SHAs of `Seduce0068/workflows` and keep public GitHub-hosted runners.
 
