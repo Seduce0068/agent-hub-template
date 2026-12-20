@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   collector:
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@901d54792c2d542e1dcc4f91bd2afbe4293892a8 # main (v1)
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@88e1b25b9f89a88a53844e87c20e527bea98142a # v1
     with:
       working_directory: collector
       locked: true
@@ -32,3 +32,9 @@ jobs:
         run: |
           cargo run --locked --manifest-path collector/Cargo.toml -- --hub .
           cargo run --locked --manifest-path collector/Cargo.toml -- --render-arch --hub . --check
+
+  lint-gates:
+    if: github.event_name == 'pull_request'
+    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@88e1b25b9f89a88a53844e87c20e527bea98142a # v1
+    with:
+      mode: diff
