@@ -286,7 +286,10 @@ fn parse_failed_unit(line: &str) -> Option<String> {
 fn repos() -> Vec<Repo> {
     let home = home();
     let specs = [
-        ("policy-discussion", home.join("work/public-notes")),
+        (
+            "policy-discussion",
+            home.join("work/public-notes"),
+        ),
         ("agents", home.join(".agents")),
         ("opencode-config", home.join(".config/opencode")),
         ("muse-hub", home.join("muse-hub")),
