@@ -61,6 +61,6 @@ Tier: 1
 
 ## 参照
 
-- テンプレート概要: `README.md`
-- Tier 1 構成図ガイド: `architecture/README.md`
-- 記憶運用ガイド: `memory/README.md`
+- 設計: `public-notes` の
+  `notes/2026-12-11-multi-harness-unified-hub.md`
+- Antigravity 運用: `memory/antigravity-cli-operations.md`
