@@ -61,6 +61,6 @@ Tier: 1
 
 ## 参照
 
-- 設計: `Policy_discussion_casualconversation` の
+- 設計: `public-notes` の
   `notes/2026-12-11-multi-harness-unified-hub.md`
 - Antigravity 運用: `memory/antigravity-cli-operations.md`
