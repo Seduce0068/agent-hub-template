@@ -2,7 +2,7 @@
 //! Thin wrapper around `hub-collect --render-arch` for regenerating or checking
 //! Tier 1 Private Hub architecture artifacts from `state/current.json`.
 //!
-//! Single source of truth lives in `collector/src/arch.rs`.
+//! Single source of truth lives in `collector/src/arch/`.
 //!
 //! ```cargo
 //! [package]
@@ -35,7 +35,7 @@ fn main() -> ExitCode {
             "-h" | "--help" => {
                 println!(
                     "Usage: gen-tier1-arch.rs [--hub-root DIR] [--out-dir DIR] [--check]\n\
-                     Delegates to `hub-collect --render-arch` (collector/src/arch.rs)."
+                     Delegates to `hub-collect --render-arch` (collector/src/arch/)."
                 );
                 return ExitCode::SUCCESS;
             }
