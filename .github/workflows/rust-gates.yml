@@ -19,6 +19,8 @@ jobs:
     with:
       working_directory: collector
       locked: true
+      warn_rs_bytes: 45000
+      max_rs_bytes: 49999
 
   arch-freshness:
     runs-on: ubuntu-latest
