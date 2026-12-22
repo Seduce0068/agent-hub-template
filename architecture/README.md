@@ -1,6 +1,6 @@
 # Tier 1 Unified PC Hub Architecture
 
-`hub-collect`（`collector/src/arch/`）が `state/current.json` と同一トランザクションで決定論的に生成する Tier 1（Private）完全版アーキテクチャ群です。
+`hub-collect`（`collector/src/arch.rs`）が `state/current.json` と同一トランザクションで決定論的に生成する Tier 1（Private）完全版アーキテクチャ群です。
 
 ```bash
 # state/current.json から architecture/ のみ再生成
