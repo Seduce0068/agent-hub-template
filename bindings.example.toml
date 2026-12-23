@@ -1,0 +1,26 @@
+# Vendor-neutral runtime & secret binding contract (example)
+# Copy and map these logical bindings to your own secret manager or CI environment
+# (e.g., fnox, Vault, KMS, GitHub Actions Secrets, systemd EnvironmentFile).
+# Never commit real secret values to this repository.
+
+schema_version = "1"
+
+[[secrets]]
+logical_name = "HUB_MEMORY_TOKEN"
+purpose = "Read/write access to your Tier 1 private Memory MCP endpoint"
+scope = "read_write"
+injection = "env_or_file_0600"
+required = false
+
+[[secrets]]
+logical_name = "HYGIENE_PII_PATTERNS"
+purpose = "Regex list of internal domains, hostnames, or identifiers blocked by security gates"
+scope = "read_only"
+injection = "ci_secret_multiline_regex"
+required = true
+
+[[endpoints]]
+logical_name = "HUB_MEMORY_URL"
+purpose = "Base URL of your private Memory MCP server (allowlisted before sending bearer tokens)"
+injection = "env"
+required = false
