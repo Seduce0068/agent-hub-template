@@ -48,7 +48,7 @@ pub fn is_sensitive_path(path: &Path) -> bool {
     })
 }
 
-/// ラベル付き資格情報の検出マーカー（小文字化した本文に対して検査する）。
+/// ラベル付き資格情報の検出マーカー（小文字化し、区切り直前の引用符を除いた本文に対して検査する）。
 /// `:` と `=` の両方の区切り、`-` / `_` の両表記を対象にする。
 const SENSITIVE_MARKERS: &[&str] = &[
     "bearer ",
@@ -75,10 +75,21 @@ const SENSITIVE_MARKERS: &[&str] = &[
 
 /// Hub・ログへ出してはいけない文字列を含むかどうか。
 pub fn contains_sensitive_text(text: &str) -> bool {
+    // `{"token": "..."}` / `{'password': '...'}` のような JSON・dict 形式も
+    // 同じマーカーで照合できるよう、区切り（`:` / `=`）直前の引用符だけを除く。
+    // `HTTPS Bearer"` のような通常の引用は残し、過検出を避ける。
     let lower = text.to_lowercase();
+    let mut probe = String::with_capacity(lower.len());
+    let mut chars = lower.chars().peekable();
+    while let Some(c) = chars.next() {
+        if matches!(c, '"' | '\'') && matches!(chars.peek().copied(), Some(':' | '=')) {
+            continue;
+        }
+        probe.push(c);
+    }
     if SENSITIVE_MARKERS
         .iter()
-        .any(|marker| lower.contains(marker))
+        .any(|marker| probe.contains(marker))
     {
         return true;
     }
@@ -317,6 +328,32 @@ mod tests {
             "ghp_exampletokenvalue",
         ] {
             assert!(contains_sensitive_text(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_sensitive_text_json_labels() {
+        for text in [
+            r#"{"token": "abc123"}"#,
+            r#"{"password": "placeholder"}"#,
+            r#"{"secret": "abc"}"#,
+            r#"{"api_key": "abc123"}"#,
+            r#"{"Authorization": "Bearer abc123"}"#,
+            r#"{'client_secret': 'abc123'}"#,
+        ] {
+            assert!(contains_sensitive_text(text), "must reject: {text}");
+        }
+    }
+
+    #[test]
+    fn accepts_plain_json_summaries() {
+        for text in [
+            r#"{"status": "ok", "repos": 4}"#,
+            r#"{"message": "token bucket refilled"}"#,
+            r#"{"name": "secret santa"}"#,
+            r#"gemini: "Native Pc Bridge MCP / HTTPS Bearer" { style.border-radius: 10 }"#,
+        ] {
+            assert!(!contains_sensitive_text(text), "must accept: {text}");
         }
     }
 
