@@ -85,9 +85,19 @@ pub fn write_architecture(out_dir: &Path, snapshot: &ArchSnapshot) -> Result<usi
         return Err("output path is sensitive".to_string());
     }
     let generated = generate_all(snapshot)?;
+    write_generated(out_dir, &generated)
+}
+
+pub fn write_generated(
+    out_dir: &Path,
+    generated: &BTreeMap<&'static str, String>,
+) -> Result<usize, String> {
+    if filter::is_sensitive_path(out_dir) {
+        return Err("output path is sensitive".to_string());
+    }
     fs::create_dir_all(out_dir)
         .map_err(|error| format!("create {}: {error}", out_dir.display()))?;
-    for (name, content) in &generated {
+    for (name, content) in generated {
         atomic_write(&out_dir.join(name), content)?;
     }
     Ok(generated.len())

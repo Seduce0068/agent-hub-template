@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::arch::{self, ArchSnapshot};
 use crate::filter;
@@ -19,27 +19,29 @@ pub fn write_all(hub: &Path, snapshot: &Snapshot) -> Result<(), String> {
 
     let json = serde_json::to_string_pretty(snapshot)
         .map_err(|error| format!("serialize state: {error}"))?;
-    guard(&json)?;
-    arch::atomic_write(&state_dir.join("current.json"), &format!("{json}\n"))
-        .map_err(|error| format!("write state: {error}"))?;
+    guard(&json, "state/current.json")?;
 
     let context_path = state_dir.join("context.md");
     let existing_context = fs::read_to_string(&context_path).ok();
     let context = render_context(snapshot, existing_context.as_deref());
-    guard(&context)?;
-    arch::atomic_write(&context_path, &context)
-        .map_err(|error| format!("write context: {error}"))?;
+    guard(&context, "state/context.md")?;
 
     let arch_snapshot = ArchSnapshot::from(snapshot);
-    arch::write_architecture(&hub.join("architecture"), &arch_snapshot)
-        .map_err(|error| format!("write architecture: {error}"))?;
+    let arch_files = arch::generate_all(&arch_snapshot)?;
+    let (ledger_path, ledger_line) = ledger_entry(hub, snapshot)?;
 
-    append_ledger(hub, snapshot)
+    arch::atomic_write(&state_dir.join("current.json"), &format!("{json}\n"))
+        .map_err(|error| format!("write state: {error}"))?;
+    arch::atomic_write(&context_path, &context)
+        .map_err(|error| format!("write context: {error}"))?;
+    arch::write_generated(&hub.join("architecture"), &arch_files)
+        .map_err(|error| format!("write architecture: {error}"))?;
+    append_ledger(&ledger_path, &ledger_line)
 }
 
-fn guard(text: &str) -> Result<(), String> {
+fn guard(text: &str, artifact: &str) -> Result<(), String> {
     if filter::contains_sensitive_text(text) {
-        Err("refusing to write sensitive text".to_string())
+        Err(format!("refusing to write sensitive text in {artifact}"))
     } else {
         Ok(())
     }
@@ -138,7 +140,7 @@ pub(crate) fn render_context(snapshot: &Snapshot, existing_context: Option<&str>
     out
 }
 
-fn append_ledger(hub: &Path, snapshot: &Snapshot) -> Result<(), String> {
+fn ledger_entry(hub: &Path, snapshot: &Snapshot) -> Result<(PathBuf, String), String> {
     let month = snapshot
         .generated_at
         .get(0..7)
@@ -173,12 +175,16 @@ fn append_ledger(hub: &Path, snapshot: &Snapshot) -> Result<(), String> {
     });
     let line =
         serde_json::to_string(&entry).map_err(|error| format!("serialize ledger: {error}"))?;
-    guard(&line)?;
-    let path = hub.join("ledger").join(format!("{month}.jsonl"));
+    let name = format!("ledger/{month}.jsonl");
+    guard(&line, &name)?;
+    Ok((hub.join("ledger").join(format!("{month}.jsonl")), line))
+}
+
+fn append_ledger(path: &Path, line: &str) -> Result<(), String> {
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&path)
+        .open(path)
         .map_err(|error| format!("open ledger: {error}"))?;
     writeln!(file, "{line}").map_err(|error| format!("append ledger: {error}"))?;
     Ok(())
@@ -292,7 +298,36 @@ mod tests {
 
     #[test]
     fn guard_rejects_sensitive_text() {
-        assert!(guard("Authorization: Bearer x").is_err());
-        assert!(guard("dsh=active").is_ok());
+        let error = guard("Authorization: Bearer x", "state/context.md").expect_err("sensitive");
+        assert!(error.contains("state/context.md"));
+        assert!(guard("dsh=active", "state/context.md").is_ok());
+    }
+
+    #[test]
+    fn sensitive_context_leaves_current_json_untouched() {
+        let dir =
+            std::env::temp_dir().join(format!("hub-render-guard-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).expect("create state");
+        write_all(&dir, &sample()).expect("initial write");
+        let current_path = dir.join("state/current.json");
+        let before = fs::read_to_string(&current_path).expect("read current");
+
+        fs::write(
+            dir.join("state/context.md"),
+            "# Agent Hub Context\n\n## 手動メモ\n\nAuthorization: Bearer secret\n",
+        )
+        .expect("seed sensitive memo");
+        let mut changed = sample();
+        changed.generated_at = "2026-12-12T11:00:00+09:00".to_string();
+        changed.systemd.active_timers = 99;
+        let error = write_all(&dir, &changed).expect_err("guard rejects sensitive memo");
+        assert!(error.contains("state/context.md"), "error: {error}");
+        assert_eq!(
+            fs::read_to_string(&current_path).expect("read current"),
+            before
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
