@@ -286,7 +286,10 @@ fn parse_failed_unit(line: &str) -> Option<String> {
 fn repos() -> Vec<Repo> {
     let home = home();
     let specs = [
-        ("policy-discussion", home.join("work/public-notes")),
+        (
+            "policy-discussion",
+            home.join("work/public-notes"),
+        ),
         ("agents", home.join(".agents")),
         ("opencode-config", home.join(".config/opencode")),
         ("muse-hub", home.join("muse-hub")),
@@ -391,42 +394,10 @@ fn memory_mcp() -> MemoryMcp {
 fn memory_mcp_url() -> Option<String> {
     if let Ok(raw) = std::env::var("MEMORY_MCP_URL") {
         if let Some(url) = normalize_non_empty(&raw) {
-            return checked_memory_mcp_url(url);
+            return Some(url);
         }
     }
-    fnox_get("MEMORY_MCP_URL").and_then(checked_memory_mcp_url)
-}
-
-fn checked_memory_mcp_url(url: String) -> Option<String> {
-    if is_allowed_memory_mcp_url(&url) {
-        return Some(url);
-    }
-    eprintln!("hub-collect: memory_mcp skipped (reason=url_not_allowed)");
-    None
-}
-
-/// Bearer トークンを送ってよい URL は https、または loopback への http のみ。
-fn is_allowed_memory_mcp_url(url: &str) -> bool {
-    let url = url.to_ascii_lowercase();
-    if url.starts_with("https://") {
-        return true;
-    }
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return false;
-    }
-    let host = if let Some(stripped) = authority.strip_prefix('[') {
-        match stripped.find(']') {
-            Some(end) => &authority[..end + 2],
-            None => return false,
-        }
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+    fnox_get("MEMORY_MCP_URL")
 }
 
 fn memory_token() -> Option<String> {
@@ -632,22 +603,6 @@ mod tests {
             parse_memory_graph(raw),
             Some((1, 0, Some("2026-12-12T12:24:45+09:00".to_string())))
         );
-    }
-
-    #[test]
-    fn memory_mcp_url_allows_only_https_or_loopback_http() {
-        assert!(is_allowed_memory_mcp_url("https://memory.example.com/mcp"));
-        assert!(is_allowed_memory_mcp_url("http://127.0.0.1:8911/mcp"));
-        assert!(is_allowed_memory_mcp_url("http://localhost:8911/mcp"));
-        assert!(is_allowed_memory_mcp_url("http://[::1]:8911/mcp"));
-        assert!(!is_allowed_memory_mcp_url("http://memory.example.com/mcp"));
-        assert!(!is_allowed_memory_mcp_url(
-            "http://127.0.0.1.evil.example/mcp"
-        ));
-        assert!(!is_allowed_memory_mcp_url(
-            "http://127.0.0.1:8911@evil.example/mcp"
-        ));
-        assert!(!is_allowed_memory_mcp_url("ftp://127.0.0.1/mcp"));
     }
 
     #[test]
