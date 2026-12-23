@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Seduce0068/agent-hub-template/schemas/inbound-signal.schema.json",
+  "title": "agent-hub inbound feedback signal envelope",
+  "description": "Minimal vendor-neutral envelope for routing downstream signals (prod errors, acceptance failures, telemetry anomalies, user feedback) back into the harness loop without embedding raw logs or PII.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "signal_id",
+    "ts",
+    "source",
+    "severity",
+    "repo",
+    "summary"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1"
+    },
+    "signal_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ts": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?[+-][0-9]{2}:[0-9]{2}$",
+      "description": "RFC 3339 timestamp with explicit UTC offset (no Z suffix)."
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "prod-error",
+        "acceptance-test",
+        "telemetry",
+        "user-feedback"
+      ]
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ]
+    },
+    "repo": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repro_ref": {
+      "type": "string",
+      "description": "Optional repository-relative pointer to a failing test or reproduction step."
+    },
+    "evidence_uri": {
+      "type": "string",
+      "description": "Optional internal pointer URI (never embed raw PII or secrets)."
+    },
+    "correlation_id": {
+      "type": "string",
+      "description": "Optional deploy/run identifier linking the signal to a prior change."
+    }
+  }
+}
