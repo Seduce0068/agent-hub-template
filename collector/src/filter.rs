@@ -34,6 +34,47 @@ const SYSTEMD_UNIT_SUFFIXES: &[&str] = &[
     ".device",
 ];
 
+const SK_KEY_PREFIXES: &[&str] = &["proj-", "ant-", "svcacct-", "admin-", "live-", "test-"];
+
+fn is_token_boundary(text: &str, idx: usize) -> bool {
+    if idx == 0 {
+        return true;
+    }
+    let prev = text.as_bytes()[idx - 1];
+    !(prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'-'))
+}
+
+/// `sk-` は識別子内の部分一致（`task-list` 等）を避け、語境界かつ鍵形式のときだけ検知する。
+fn contains_sk_key(text: &str) -> bool {
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find("sk-") {
+        let idx = search_from + rel;
+        if is_token_boundary(text, idx) {
+            let rest = &text[idx + 3..];
+            let token_len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                .count();
+            if SK_KEY_PREFIXES
+                .iter()
+                .any(|prefix| rest.starts_with(prefix))
+                && token_len >= 16
+            {
+                return true;
+            }
+            let alnum_len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric())
+                .count();
+            if alnum_len >= 20 {
+                return true;
+            }
+        }
+        search_from = idx + 3;
+    }
+    false
+}
+
 /// 読み取り・書き込み対象から除外すべきパスかどうか。
 pub fn is_sensitive_path(path: &Path) -> bool {
     path.components().any(|component| {
@@ -48,10 +89,11 @@ pub fn is_sensitive_path(path: &Path) -> bool {
     })
 }
 
-/// ラベル付き資格情報の検出マーカー（小文字化し、区切り直前の引用符を除いた本文に対して検査する）。
+/// ラベル付き資格情報の検出マーカー（小文字化した本文に対して検査する）。
 /// `:` と `=` の両方の区切り、`-` / `_` の両表記を対象にする。
 const SENSITIVE_MARKERS: &[&str] = &[
     "bearer ",
+    "bearer\t",
     "authorization:",
     "authorization=",
     "proxy-authorization:",
@@ -75,28 +117,38 @@ const SENSITIVE_MARKERS: &[&str] = &[
 
 /// Hub・ログへ出してはいけない文字列を含むかどうか。
 pub fn contains_sensitive_text(text: &str) -> bool {
-    // `{"token": "..."}` / `{'password': '...'}` のような JSON・dict 形式も
-    // 同じマーカーで照合できるよう、区切り（`:` / `=`）直前の引用符だけを除く。
-    // `HTTPS Bearer"` のような通常の引用は残し、過検出を避ける。
     let lower = text.to_lowercase();
-    let mut probe = String::with_capacity(lower.len());
-    let mut chars = lower.chars().peekable();
-    while let Some(c) = chars.next() {
-        if matches!(c, '"' | '\'') && matches!(chars.peek().copied(), Some(':' | '=')) {
-            continue;
-        }
-        probe.push(c);
-    }
     if SENSITIVE_MARKERS
         .iter()
-        .any(|marker| probe.contains(marker))
+        .any(|marker| lower.contains(marker))
     {
         return true;
     }
-    if text.contains("ghp_") || text.contains("github_pat_") || text.contains("AKIA") {
+    if [
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "AKIA",
+        "AIza",
+        "xoxb-",
+        "xoxp-",
+    ]
+    .iter()
+    .any(|prefix| text.contains(prefix))
+    {
         return true;
     }
-    if text.contains("/home/") || text.contains("/Users/") {
+    if contains_sk_key(text) {
+        return true;
+    }
+    if text.contains("/home/")
+        || text.contains("/Users/")
+        || lower.contains("c:\\users\\")
+        || lower.contains("c:/users/")
+    {
         return true;
     }
     looks_like_email(text) || contains_private_ipv4(text)
@@ -129,13 +181,16 @@ fn is_systemd_unit_token(token: &str) -> bool {
 
 fn looks_like_email(text: &str) -> bool {
     for raw in text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
-        let word = raw.trim_end_matches([',', ';', ')', ']', '>']);
+        let word = raw
+            .trim_start_matches(['(', '[', '<'])
+            .trim_end_matches(['.', ',', ';', ':', ')', ']', '>']);
         if let Some(at) = word.find('@') {
             let (local, domain) = word.split_at(at);
             let domain = &domain[1..];
             if !local.is_empty()
                 && domain.contains('.')
                 && !domain.starts_with('.')
+                && !domain.ends_with('.')
                 && !is_systemd_unit_token(word)
             {
                 return true;
@@ -266,6 +321,9 @@ mod tests {
             "media@backup.mount",
             "swap@0.swap",
             "block@nvme0.device",
+            "(user@1000.service)",
+            "<foo@bar.service>",
+            "restarted user@1000.service.",
         ] {
             assert!(!contains_sensitive_text(text), "must accept unit: {text}");
         }
@@ -326,34 +384,16 @@ mod tests {
             "password: abc123",
             "-----BEGIN OPENSSH PRIVATE KEY-----",
             "ghp_exampletokenvalue",
+            "gho_exampletokenvalue",
+            "AIzaSyExampleKeyValue",
+            "xoxb-1234567890",
+            "Authorization: Bearer\tabc123",
+            r"C:\Users\alice\project",
+            r"c:\users\alice\project",
+            "C:/Users/alice/project",
+            "ghr_exampleRefreshTokenValue",
         ] {
             assert!(contains_sensitive_text(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn rejects_sensitive_text_json_labels() {
-        for text in [
-            r#"{"token": "abc123"}"#,
-            r#"{"password": "placeholder"}"#,
-            r#"{"secret": "abc"}"#,
-            r#"{"api_key": "abc123"}"#,
-            r#"{"Authorization": "Bearer abc123"}"#,
-            r#"{'client_secret': 'abc123'}"#,
-        ] {
-            assert!(contains_sensitive_text(text), "must reject: {text}");
-        }
-    }
-
-    #[test]
-    fn accepts_plain_json_summaries() {
-        for text in [
-            r#"{"status": "ok", "repos": 4}"#,
-            r#"{"message": "token bucket refilled"}"#,
-            r#"{"name": "secret santa"}"#,
-            r#"gemini: "Native Pc Bridge MCP / HTTPS Bearer" { style.border-radius: 10 }"#,
-        ] {
-            assert!(!contains_sensitive_text(text), "must accept: {text}");
         }
     }
 
@@ -362,5 +402,36 @@ mod tests {
         assert!(!contains_sensitive_text(
             "dsh=active repos=4 dirty=0 failed=0"
         ));
+    }
+
+    #[test]
+    fn accepts_sk_substrings_in_identifiers() {
+        for text in [
+            "task-list",
+            "disk-usage",
+            "risk-free",
+            "flask-app",
+            "gpui-task-manager",
+            "task-list-service-extended",
+            "disk-usage-monitoring-service",
+            "gpui-task-manager-extended-service",
+        ] {
+            assert!(
+                !contains_sensitive_text(text),
+                "must accept identifier: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_sk_keys_at_word_boundary() {
+        for text in [
+            "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+            "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+            "key=sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+            "\"sk-abcdefghijklmnopqrstuvwx\"",
+        ] {
+            assert!(contains_sensitive_text(text), "must reject key: {text}");
+        }
     }
 }

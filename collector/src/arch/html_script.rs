@@ -52,7 +52,7 @@ pub(super) const SCRIPT_BODY: &str = r##"    const SVG_NS = "http://www.w3.org/2
       { id: "clients", label: "1. Authenticated Remote Clients", x: 16, y: 16, w: 928, h: 112 },
       { id: "edge", label: `2. Cloudflare Edge & DNS (${DATA.domainZone} — free pp.ua, ${DATA.publicHostsCount} hosts)`, x: 16, y: 142, w: 928, h: 112 },
       { id: "local_hub", label: "3. Kubuntu Local Tier 1 Services", x: 16, y: 268, w: 928, h: 132 },
-      { id: "stores", label: "4. Tier 1 State & Memory Stores", x: 16, y: 414, w: 928, h: 130 }
+      { id: "stores", label: "4. Tier 1 State, Config & Memory Stores", x: 16, y: 414, w: 928, h: 130 }
     ];
 
     const NODES = [
@@ -62,11 +62,12 @@ pub(super) const SCRIPT_BODY: &str = r##"    const SVG_NS = "http://www.w3.org/2
       { id: "pc_gw", zone: "edge", x: 36, y: 174, w: 430, h: 66, title: `pc-bridge-gw (pc-gw.${DATA.domainZone})`, sub: `ALLOWED_TOOLS: ${DATA.pcBridgeToolsCount} · OAuth 2.1 / ES256 M2M`, tone: "ok", detail: "Fail-closed token auth & allowlist enforcement at Cloudflare Edge; hub.log_event / hub.memory_upsert 403-gated" },
       { id: "passkey_gw", zone: "edge", x: 494, y: 174, w: 430, h: 66, title: `passkey-gateway (app / code / id / ha .${DATA.domainZone})`, sub: "Pocket ID Passkey + /arch/tier0/ & /arch/tier1/", tone: "ok", detail: `Cloudflare Tunnel -> Caddy + oauth2-proxy serving DSH, OpenCode, HA, and architecture viewers on ${DATA.domainZone}` },
       { id: "pc_mcp", zone: "local_hub", x: 36, y: 304, w: 220, h: 80, title: "pc-bridge-mcp", sub: `pc-bridge.${DATA.domainZone}`, tone: "ok", detail: "Local systemd MCP server (127.0.0.1:8088, PC_BRIDGE_ALLOW_ACTIONS=true, max 2 async DSH jobs)" },
-      { id: "dsh_hl", zone: "local_hub", x: 274, y: 304, w: 210, h: 80, title: "dsh headless", sub: "muse-ember-1.1-free (max)", tone: "ok", detail: "Headless execution profile under Lean 4 policy-guard" },
+      { id: "dsh_hl", zone: "local_hub", x: 274, y: 304, w: 210, h: 80, title: "dsh headless", sub: "opencode-go/deepseek-v4.1-flash", tone: "ok", detail: "Headless execution profile under Lean 4 policy-guard" },
       { id: "systemd", zone: "local_hub", x: 502, y: 304, w: 205, h: 80, title: "systemd --user", sub: `timers: ${st.systemd.active_timers} / failed: ${failedCount}`, tone: failedCount === 0 ? "ok" : "err", detail: failedCount === 0 ? "All user units healthy" : `Failed: ${st.systemd.failed_units.join(", ")}` },
       { id: "phone", zone: "local_hub", x: 725, y: 304, w: 199, h: 80, title: "Galaxy S26 Ultra", sub: "Wireless ADB + HA", tone: "ok", detail: `phone.status / phone.notify / phone.list_files via LAN & ha-app.${DATA.domainZone}` },
-      { id: "agent_hub", zone: "stores", x: 36, y: 450, w: 420, h: 78, title: "<owner>/agent-hub (Private)", sub: `state/current.json (${st.generated_at})`, tone: "ok", detail: `Tracked repos: ${st.repos.length} · harnesses: ${st.harnesses.length} · served at app.${DATA.domainZone}/arch/tier1/` },
-      { id: "memory_mcp", zone: "stores", x: 504, y: 450, w: 420, h: 78, title: `Memory MCP (memory-mcp.${DATA.domainZone})`, sub: `${memValue} (${memSub})`, tone: mem && mem.reachable ? "ok" : "warn", detail: `last_updated: ${memUpdated} · Gemini App via memory-gw.${DATA.domainZone}` }
+      { id: "agent_hub", zone: "stores", x: 36, y: 450, w: 288, h: 78, title: "<owner>/agent-hub (Private)", sub: `state/current.json (${st.generated_at})`, tone: "ok", detail: `Tracked repos: ${st.repos.length} · harnesses: ${st.harnesses.length} · served at app.${DATA.domainZone}/arch/tier1/` },
+      { id: "home_config", zone: "stores", x: 336, y: 450, w: 288, h: 78, title: "Seduce0068/home-config (Private)", sub: "systemd / auto-update / agent-pull", tone: "ok", detail: "Managed via bin/sync.rs (systemd/user, ~/.local/share/auto-update, agent-pull, dsh/scripts, local-bin) · public template: Seduce0068/linux-auto-update-template" },
+      { id: "memory_mcp", zone: "stores", x: 636, y: 450, w: 288, h: 78, title: `Memory MCP (memory-mcp.${DATA.domainZone})`, sub: `${memValue} (${memSub})`, tone: mem && mem.reachable ? "ok" : "warn", detail: `last_updated: ${memUpdated} · Gemini App via memory-gw.${DATA.domainZone}` }
     ];
 
     const EDGES = [
@@ -80,6 +81,7 @@ pub(super) const SCRIPT_BODY: &str = r##"    const SVG_NS = "http://www.w3.org/2
       { from: "pc_mcp", to: "phone", label: "phone.*" },
       { from: "pc_mcp", to: "agent_hub", label: "hub.* (RO)" },
       { from: "systemd", to: "agent_hub", label: "hub-collect 05:10" },
+      { from: "home_config", to: "systemd", label: "sync.rs / auto-update" },
       { from: "agent_hub", to: "memory_mcp", label: "freshness probe" }
     ];
 

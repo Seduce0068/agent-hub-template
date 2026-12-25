@@ -3,11 +3,15 @@ mod d2;
 mod html;
 mod html_script;
 #[cfg(test)]
+mod snapshots;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -85,22 +89,20 @@ pub fn write_architecture(out_dir: &Path, snapshot: &ArchSnapshot) -> Result<usi
         return Err("output path is sensitive".to_string());
     }
     let generated = generate_all(snapshot)?;
-    write_generated(out_dir, &generated)
+    write_generated(out_dir, &generated)?;
+    Ok(generated.len())
 }
 
-pub fn write_generated(
+pub(crate) fn write_generated(
     out_dir: &Path,
     generated: &BTreeMap<&'static str, String>,
-) -> Result<usize, String> {
-    if filter::is_sensitive_path(out_dir) {
-        return Err("output path is sensitive".to_string());
-    }
+) -> Result<(), String> {
     fs::create_dir_all(out_dir)
         .map_err(|error| format!("create {}: {error}", out_dir.display()))?;
     for (name, content) in generated {
         atomic_write(&out_dir.join(name), content)?;
     }
-    Ok(generated.len())
+    Ok(())
 }
 
 pub fn check_architecture(out_dir: &Path, snapshot: &ArchSnapshot) -> Result<usize, String> {
@@ -123,6 +125,8 @@ pub fn check_architecture(out_dir: &Path, snapshot: &ArchSnapshot) -> Result<usi
     Ok(generated.len())
 }
 
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     let parent = path
         .parent()
@@ -131,9 +135,17 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| format!("invalid file name for {}", path.display()))?;
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-    fs::write(&tmp_path, content)
-        .map_err(|error| format!("write temp {}: {error}", tmp_path.display()))?;
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let write_res = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .and_then(|mut file| file.write_all(content.as_bytes()));
+    if let Err(error) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("write temp {}: {error}", tmp_path.display()));
+    }
     if let Err(error) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("rename to {}: {error}", path.display()));

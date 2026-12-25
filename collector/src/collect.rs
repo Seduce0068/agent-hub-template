@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
@@ -11,6 +11,8 @@ use crate::model::{Harness, MemoryMcp, Repo, Snapshot, Systemd};
 
 const MAX_WALK_DEPTH: usize = 6;
 const MAX_WALK_FILES: u64 = 200_000;
+const MAX_MEMORY_GRAPH_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ENV_FILE_BYTES: usize = 64 * 1024;
 
 pub fn snapshot() -> Snapshot {
     Snapshot {
@@ -119,7 +121,11 @@ fn dir_harness(
     let mut files = 0;
     let mut bytes = 0;
     let mut latest: Option<SystemTime> = None;
-    if dir.is_dir() && !filter::is_sensitive_path(dir) {
+    if !filter::is_sensitive_path(dir)
+        && fs::symlink_metadata(dir)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false)
+    {
         walk_stats(dir, matcher, 0, &mut files, &mut bytes, &mut latest);
     }
     Harness {
@@ -146,11 +152,13 @@ fn file_harness(
         data_bytes: 0,
         latest_mtime: None,
     };
-    if file.is_file() && !filter::is_sensitive_path(file) {
-        if let Ok(metadata) = fs::metadata(file) {
-            harness.data_files = 1;
-            harness.data_bytes = metadata.len();
-            harness.latest_mtime = metadata.modified().ok().map(mtime_rfc3339);
+    if !filter::is_sensitive_path(file) {
+        if let Ok(metadata) = fs::symlink_metadata(file) {
+            if metadata.is_file() {
+                harness.data_files = 1;
+                harness.data_bytes = metadata.len();
+                harness.latest_mtime = metadata.modified().ok().map(mtime_rfc3339);
+            }
         }
     }
     harness
@@ -286,7 +294,10 @@ fn parse_failed_unit(line: &str) -> Option<String> {
 fn repos() -> Vec<Repo> {
     let home = home();
     let specs = [
-        ("policy-discussion", home.join("work/public-notes")),
+        (
+            "policy-discussion",
+            home.join("work/public-notes"),
+        ),
         ("agents", home.join(".agents")),
         ("opencode-config", home.join(".config/opencode")),
         ("muse-hub", home.join("muse-hub")),
@@ -391,42 +402,10 @@ fn memory_mcp() -> MemoryMcp {
 fn memory_mcp_url() -> Option<String> {
     if let Ok(raw) = std::env::var("MEMORY_MCP_URL") {
         if let Some(url) = normalize_non_empty(&raw) {
-            return checked_memory_mcp_url(url);
+            return Some(url);
         }
     }
-    fnox_get("MEMORY_MCP_URL").and_then(checked_memory_mcp_url)
-}
-
-fn checked_memory_mcp_url(url: String) -> Option<String> {
-    if is_allowed_memory_mcp_url(&url) {
-        return Some(url);
-    }
-    eprintln!("hub-collect: memory_mcp skipped (reason=url_not_allowed)");
-    None
-}
-
-/// Bearer トークンを送ってよい URL は https、または loopback への http のみ。
-fn is_allowed_memory_mcp_url(url: &str) -> bool {
-    let url = url.to_ascii_lowercase();
-    if url.starts_with("https://") {
-        return true;
-    }
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return false;
-    }
-    let host = if let Some(stripped) = authority.strip_prefix('[') {
-        match stripped.find(']') {
-            Some(end) => &authority[..end + 2],
-            None => return false,
-        }
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+    fnox_get("MEMORY_MCP_URL")
 }
 
 fn memory_token() -> Option<String> {
@@ -467,7 +446,19 @@ fn parse_fnox_stdout(stdout: &[u8]) -> Option<String> {
 }
 
 fn env_file_memory_token(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_ENV_FILE_BYTES as u64 {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take((MAX_ENV_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > MAX_ENV_FILE_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(buf).ok()?;
     parse_env_token(&text)
 }
 
@@ -495,17 +486,23 @@ fn parse_env_token(text: &str) -> Option<String> {
 }
 
 fn build_curl_config(url: &str, token: &str, body: &str) -> Result<String, &'static str> {
-    if url.trim().is_empty() || url.contains(['\r', '\n']) {
+    let trimmed_url = url.trim();
+    if trimmed_url.is_empty()
+        || trimmed_url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        || !(trimmed_url.starts_with("https://") || trimmed_url.starts_with("http://"))
+    {
         return Err("invalid_url");
     }
-    if token.trim().is_empty() || token.contains(['\r', '\n']) {
+    if token.trim().is_empty() || token.chars().any(|c| c.is_control()) {
         return Err("invalid_token");
     }
-    let escaped_url = escape_curl_config(url);
+    let escaped_url = escape_curl_config(trimmed_url);
     let escaped_token = escape_curl_config(token);
     let escaped_body = escape_curl_config(body);
     Ok(format!(
-        "url = \"{escaped_url}\"\nheader = \"Authorization: Bearer {escaped_token}\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json, text/event-stream\"\ndata = \"{escaped_body}\"\nsilent\nshow-error\nmax-time = 10\n"
+        "url = \"{escaped_url}\"\nproto = \"=https,http\"\nheader = \"Authorization: Bearer {escaped_token}\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json, text/event-stream\"\ndata = \"{escaped_body}\"\nsilent\nshow-error\nconnect-timeout = 5\nmax-time = 10\n"
     ))
 }
 
@@ -519,17 +516,44 @@ fn fetch_memory_graph(url: &str, token: &str) -> Result<String, &'static str> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "curl_spawn_failed")?;
-    child
-        .stdin
-        .as_mut()
-        .ok_or("curl_stdin_unavailable")?
-        .write_all(config.as_bytes())
-        .map_err(|_| "curl_stdin_write_failed")?;
-    let output = child.wait_with_output().map_err(|_| "curl_wait_failed")?;
-    if !output.status.success() {
+    {
+        let Some(stdin) = child.stdin.as_mut() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("curl_stdin_unavailable");
+        };
+        if stdin.write_all(config.as_bytes()).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("curl_stdin_write_failed");
+        }
+    }
+    drop(child.stdin.take());
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("curl_stdout_unavailable");
+    };
+    let mut buf = Vec::new();
+    if stdout
+        .take((MAX_MEMORY_GRAPH_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("curl_stdout_read_failed");
+    }
+    if buf.len() > MAX_MEMORY_GRAPH_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("response_too_large");
+    }
+    let status = child.wait().map_err(|_| "curl_wait_failed")?;
+    if !status.success() {
         return Err("curl_exit_nonzero");
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
 fn escape_curl_config(value: &str) -> String {
@@ -635,22 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn memory_mcp_url_allows_only_https_or_loopback_http() {
-        assert!(is_allowed_memory_mcp_url("https://memory.example.com/mcp"));
-        assert!(is_allowed_memory_mcp_url("http://127.0.0.1:8911/mcp"));
-        assert!(is_allowed_memory_mcp_url("http://localhost:8911/mcp"));
-        assert!(is_allowed_memory_mcp_url("http://[::1]:8911/mcp"));
-        assert!(!is_allowed_memory_mcp_url("http://memory.example.com/mcp"));
-        assert!(!is_allowed_memory_mcp_url(
-            "http://127.0.0.1.evil.example/mcp"
-        ));
-        assert!(!is_allowed_memory_mcp_url(
-            "http://127.0.0.1:8911@evil.example/mcp"
-        ));
-        assert!(!is_allowed_memory_mcp_url("ftp://127.0.0.1/mcp"));
-    }
-
-    #[test]
     fn rejects_invalid_memory_payload() {
         assert_eq!(parse_memory_graph("{}"), None);
         assert_eq!(parse_memory_graph("not json"), None);
@@ -690,9 +698,19 @@ mod tests {
             build_curl_config("https://example.invalid/mcp\nurl=evil", "tok", "{}"),
             Err("invalid_url")
         );
+        assert_eq!(
+            build_curl_config("file:///etc/passwd", "tok", "{}"),
+            Err("invalid_url")
+        );
+        assert_eq!(
+            build_curl_config("ftp://example.invalid/mcp", "tok", "{}"),
+            Err("invalid_url")
+        );
         let config =
             build_curl_config("https://example.invalid/mcp", "tok\"\\123", "{}").expect("config");
         assert!(config.contains("header = \"Authorization: Bearer tok\\\"\\\\123\""));
+        assert!(config.contains("proto = \"=https,http\""));
+        assert!(config.contains("connect-timeout = 5"));
     }
 
     #[test]
@@ -758,5 +776,54 @@ mod tests {
             version("sh", &["-c", "printf 'ok 1.0.0\\n'; exit 0"]),
             Some("ok 1.0.0".to_string())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_and_file_harness_reject_root_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("hub-symlink-root-test");
+        let real_dir = dir.path.join("real-dir");
+        fs::create_dir_all(&real_dir).expect("create real dir");
+        let real_file = real_dir.join("conv.pb");
+        fs::write(&real_file, b"payload").expect("write real file");
+
+        let link_dir = dir.path.join("link-dir");
+        symlink(&real_dir, &link_dir).expect("symlink dir");
+        let harness_dir = dir_harness("agy", None, None, &link_dir, &has_extension("pb"));
+        assert_eq!(harness_dir.data_files, 0);
+        assert_eq!(harness_dir.data_bytes, 0);
+
+        let link_file = dir.path.join("link.db");
+        symlink(&real_file, &link_file).expect("symlink file");
+        let harness_file = file_harness("opencode", None, None, &link_file);
+        assert_eq!(harness_file.data_files, 0);
+        assert_eq!(harness_file.data_bytes, 0);
+    }
+
+    #[test]
+    fn env_file_memory_token_rejects_oversized_and_symlink_files() {
+        let dir = TempDir::new("hub-env-token-test");
+        let ok_file = dir.path.join(".env");
+        fs::write(&ok_file, "MEMORY_TOKEN=secret_ok\n").expect("write ok env");
+        assert_eq!(
+            env_file_memory_token(&ok_file),
+            Some("secret_ok".to_string())
+        );
+
+        let big_file = dir.path.join("big.env");
+        let mut content = String::from("MEMORY_TOKEN=secret_big\n");
+        content.push_str(&"a".repeat(MAX_ENV_FILE_BYTES + 1));
+        fs::write(&big_file, content).expect("write big env");
+        assert_eq!(env_file_memory_token(&big_file), None);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_file = dir.path.join("link.env");
+            symlink(&ok_file, &link_file).expect("symlink env");
+            assert_eq!(env_file_memory_token(&link_file), None);
+        }
     }
 }

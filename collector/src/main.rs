@@ -5,10 +5,13 @@ mod model;
 mod render;
 
 use std::env;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[derive(Debug, Clone)]
+const USAGE: &str = "usage: hub-collect [--hub PATH] [--render-arch [--out-dir DIR] [--check]]";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CliConfig {
     hub: PathBuf,
     render_arch: bool,
@@ -16,9 +19,19 @@ struct CliConfig {
     check_only: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliAction {
+    Help,
+    Run(CliConfig),
+}
+
 fn main() -> ExitCode {
-    let config = match parse_args() {
-        Ok(config) => config,
+    let config = match parse_args_from(env::args().skip(1), env::var_os("HOME")) {
+        Ok(CliAction::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(CliAction::Run(config)) => config,
         Err(message) => {
             eprintln!("hub-collect: {message}");
             return ExitCode::FAILURE;
@@ -91,12 +104,13 @@ fn run_render_arch(config: &CliConfig) -> ExitCode {
     }
 }
 
-fn parse_args() -> Result<CliConfig, String> {
-    let mut args = env::args().skip(1);
-    let mut hub = env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join("agent-hub");
+fn parse_args_from<I, S>(args: I, home: Option<OsString>) -> Result<CliAction, String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let mut args = args.into_iter().map(Into::into);
+    let mut hub: Option<PathBuf> = None;
     let mut render_arch = false;
     let mut out_dir = None;
     let mut check_only = false;
@@ -105,30 +119,100 @@ fn parse_args() -> Result<CliConfig, String> {
         match arg.as_str() {
             "--hub" | "--hub-root" => {
                 let value = args.next().ok_or("--hub requires a path")?;
-                hub = PathBuf::from(value);
+                if value.is_empty() {
+                    return Err("--hub requires a non-empty path".to_string());
+                }
+                hub = Some(PathBuf::from(value));
             }
             "--render-arch" => render_arch = true,
             "--out-dir" => {
                 let value = args.next().ok_or("--out-dir requires a path")?;
+                if value.is_empty() {
+                    return Err("--out-dir requires a non-empty path".to_string());
+                }
                 out_dir = Some(PathBuf::from(value));
             }
             "--check" => check_only = true,
-            "-h" | "--help" => {
-                println!(
-                    "usage: hub-collect [--hub PATH] [--render-arch [--out-dir DIR] [--check]]"
-                );
-                std::process::exit(0);
-            }
+            "-h" | "--help" => return Ok(CliAction::Help),
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+
     if (out_dir.is_some() || check_only) && !render_arch {
         return Err("--out-dir and --check require --render-arch".to_string());
     }
-    Ok(CliConfig {
+
+    let hub = match hub {
+        Some(path) => path,
+        None => {
+            let home_dir = home
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| "HOME is unset or empty; pass --hub PATH".to_string())?;
+            PathBuf::from(home_dir).join("agent-hub")
+        }
+    };
+
+    Ok(CliAction::Run(CliConfig {
         hub,
         render_arch,
         out_dir,
         check_only,
-    })
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_args_fails_closed_when_home_missing_or_empty_without_hub() {
+        let missing = parse_args_from::<[&str; 0], &str>([], None).unwrap_err();
+        assert!(missing.contains("HOME"));
+
+        let empty = parse_args_from::<[&str; 0], &str>([], Some(OsString::new())).unwrap_err();
+        assert!(empty.contains("HOME"));
+    }
+
+    #[test]
+    fn parse_args_uses_home_default_and_explicit_hub() {
+        let action =
+            parse_args_from::<[&str; 0], &str>([], Some(OsString::from("/home/tester"))).unwrap();
+        assert_eq!(
+            action,
+            CliAction::Run(CliConfig {
+                hub: PathBuf::from("/home/tester/agent-hub"),
+                render_arch: false,
+                out_dir: None,
+                check_only: false,
+            })
+        );
+
+        let explicit = parse_args_from(["--hub", "/srv/hub"], None).unwrap();
+        assert_eq!(
+            explicit,
+            CliAction::Run(CliConfig {
+                hub: PathBuf::from("/srv/hub"),
+                render_arch: false,
+                out_dir: None,
+                check_only: false,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_args_rejects_empty_paths_and_misused_flags() {
+        assert!(parse_args_from(["--hub", ""], Some(OsString::from("/home/tester"))).is_err());
+        assert!(parse_args_from(
+            ["--render-arch", "--out-dir", ""],
+            Some(OsString::from("/home/tester"))
+        )
+        .is_err());
+        assert!(parse_args_from(["--check"], Some(OsString::from("/home/tester"))).is_err());
+        assert!(parse_args_from(
+            ["--out-dir", "/tmp/out"],
+            Some(OsString::from("/home/tester"))
+        )
+        .is_err());
+        assert_eq!(parse_args_from(["--help"], None).unwrap(), CliAction::Help);
+    }
 }
