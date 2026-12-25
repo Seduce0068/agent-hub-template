@@ -1,8 +1,9 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::SystemTime;
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Local, SecondsFormat};
 
@@ -11,6 +12,75 @@ use crate::model::{Harness, MemoryMcp, Repo, Snapshot, Systemd};
 
 const MAX_WALK_DEPTH: usize = 6;
 const MAX_WALK_FILES: u64 = 200_000;
+const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const CURL_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+#[derive(Debug, PartialEq, Eq)]
+enum CommandError {
+    SpawnFailed,
+    WaitFailed,
+    TimedOut,
+}
+
+fn run_command_output(cmd: &mut Command) -> Option<Output> {
+    run_command_with_timeout(cmd, DEFAULT_COMMAND_TIMEOUT).ok()
+}
+
+fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output, CommandError> {
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| CommandError::SpawnFailed)?;
+    wait_child_with_timeout(child, timeout)
+}
+
+fn wait_child_with_timeout(mut child: Child, timeout: Duration) -> Result<Output, CommandError> {
+    let stdout_reader = child.stdout.take().map(|mut stdout| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            stdout.read_to_end(&mut buf).map(|_| buf)
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CommandError::TimedOut);
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                thread::sleep(remaining.min(COMMAND_POLL_INTERVAL));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CommandError::WaitFailed);
+            }
+        }
+    };
+
+    let stdout = match stdout_reader {
+        Some(handle) => handle
+            .join()
+            .map_err(|_| CommandError::WaitFailed)?
+            .map_err(|_| CommandError::WaitFailed)?,
+        None => Vec::new(),
+    };
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    })
+}
 
 pub fn snapshot() -> Snapshot {
     Snapshot {
@@ -207,10 +277,9 @@ fn mtime_rfc3339(time: SystemTime) -> String {
 }
 
 fn unit_active(unit: &str) -> Option<String> {
-    let output = Command::new("systemctl")
-        .args(["--user", "is-active", unit])
-        .output()
-        .ok()?;
+    let mut cmd = Command::new("systemctl");
+    cmd.args(["--user", "is-active", unit]);
+    let output = run_command_output(&mut cmd)?;
     let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
     match state.as_str() {
         "active" | "inactive" | "failed" | "activating" | "deactivating" => Some(state),
@@ -219,7 +288,9 @@ fn unit_active(unit: &str) -> Option<String> {
 }
 
 fn version(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let output = run_command_output(&mut cmd)?;
     if !output.status.success() {
         return None;
     }
@@ -235,15 +306,15 @@ fn version(program: &str, args: &[&str]) -> Option<String> {
 }
 
 fn systemd_status() -> Systemd {
-    let failed_units = Command::new("systemctl")
-        .args([
-            "--user",
-            "list-units",
-            "--state=failed",
-            "--no-legend",
-            "--no-pager",
-        ])
-        .output()
+    let mut failed_cmd = Command::new("systemctl");
+    failed_cmd.args([
+        "--user",
+        "list-units",
+        "--state=failed",
+        "--no-legend",
+        "--no-pager",
+    ]);
+    let failed_units = run_command_output(&mut failed_cmd)
         .map(|output| {
             String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -251,9 +322,9 @@ fn systemd_status() -> Systemd {
                 .collect()
         })
         .unwrap_or_default();
-    let active_timers = Command::new("systemctl")
-        .args(["--user", "list-timers", "--no-legend", "--no-pager"])
-        .output()
+    let mut timers_cmd = Command::new("systemctl");
+    timers_cmd.args(["--user", "list-timers", "--no-legend", "--no-pager"]);
+    let active_timers = run_command_output(&mut timers_cmd)
         .map(|output| {
             String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -325,12 +396,9 @@ fn repo_status(name: &str, path: &Path) -> Option<Repo> {
 }
 
 fn git(path: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .output()
-        .ok()?;
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(path).args(args);
+    let output = run_command_output(&mut cmd)?;
     if !output.status.success() {
         return None;
     }
@@ -440,7 +508,9 @@ fn fnox_get(key: &str) -> Option<String> {
     let shim = home().join(".local/share/mise/shims/fnox");
     let candidates: [&Path; 2] = [shim.as_path(), Path::new("fnox")];
     for bin in candidates {
-        let Ok(output) = Command::new(bin).args(["get", key]).output() else {
+        let mut cmd = Command::new(bin);
+        cmd.args(["get", key]);
+        let Some(output) = run_command_output(&mut cmd) else {
             continue;
         };
         if !output.status.success() {
@@ -519,13 +589,22 @@ fn fetch_memory_graph(url: &str, token: &str) -> Result<String, &'static str> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "curl_spawn_failed")?;
-    child
-        .stdin
-        .as_mut()
-        .ok_or("curl_stdin_unavailable")?
-        .write_all(config.as_bytes())
-        .map_err(|_| "curl_stdin_write_failed")?;
-    let output = child.wait_with_output().map_err(|_| "curl_wait_failed")?;
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("curl_stdin_unavailable");
+    };
+    if stdin.write_all(config.as_bytes()).is_err() {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("curl_stdin_write_failed");
+    }
+    drop(stdin);
+    let output = wait_child_with_timeout(child, CURL_COMMAND_TIMEOUT).map_err(|err| match err {
+        CommandError::TimedOut => "curl_timed_out",
+        CommandError::SpawnFailed | CommandError::WaitFailed => "curl_wait_failed",
+    })?;
     if !output.status.success() {
         return Err("curl_exit_nonzero");
     }
@@ -758,5 +837,48 @@ mod tests {
             version("sh", &["-c", "printf 'ok 1.0.0\\n'; exit 0"]),
             Some("ok 1.0.0".to_string())
         );
+    }
+
+    #[test]
+    fn command_with_timeout_returns_stdout_within_deadline() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf 'hello\\n'"]);
+        let output =
+            run_command_with_timeout(&mut cmd, Duration::from_secs(2)).expect("command succeeds");
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"hello\n");
+    }
+
+    #[test]
+    fn command_with_timeout_kills_slow_process() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exec sleep 10"]);
+        let started = Instant::now();
+        let err = run_command_with_timeout(&mut cmd, Duration::from_millis(100))
+            .expect_err("command should time out");
+        assert_eq!(err, CommandError::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "timed out command waited too long: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn command_with_timeout_drains_large_stdout_without_deadlock() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "head -c 131072 /dev/zero"]);
+        let output =
+            run_command_with_timeout(&mut cmd, Duration::from_secs(5)).expect("large output");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 131_072);
+    }
+
+    #[test]
+    fn command_with_timeout_reports_spawn_failure() {
+        let mut cmd = Command::new("/nonexistent-command-for-hub-collect-test");
+        let err = run_command_with_timeout(&mut cmd, Duration::from_secs(1))
+            .expect_err("missing binary should fail to spawn");
+        assert_eq!(err, CommandError::SpawnFailed);
     }
 }
