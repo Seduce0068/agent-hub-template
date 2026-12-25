@@ -3,12 +3,12 @@ title: "SMART 監視は /dev/sdX の名前ではなくシリアルで同定す�
 visibility: public
 ---
 
-# SMART 監視は /dev/sdX の名前ではなくシリアルで同定する
+## SMART 監視は /dev/sdX の名前ではなくシリアルで同定する
 
 更新: 2026-12-15
 Tier: 1
 
-## 決定・事実
+### 決定・事実
 
 - USB と SATA が混在する Linux では、再起動ごとの列挙順で `/dev/sda` と `/dev/sdb` の
   割り当てが入れ替わることがある。2026-12-13 の再起動をまたいだ TOSHIBA DT01ACA100
@@ -27,25 +27,31 @@ Tier: 1
   smartd の DEVICESCAN でも取りこぼす場合があり、そのディスクは attrlog/state が
   作られない。今回 BUFFALO 側はその状態で、別途 `smartctl -d sat -a` の確認が必要だった。
 
-## 手順
+### 手順
 
 1. デバイス名とモデル・シリアルの対応を by-id で確認する。
+
    ```bash
    ls -l /dev/disk/by-id/ | grep -E 'sda|sdb'
    ```
+
 2. 読み取り権限内では smartd の状態と attrlog を使う。
+
    ```bash
    ls -l /var/lib/smartmontools/
    tail -n 5 /var/lib/smartmontools/attrlog.<model>-<serial>.ata.csv
    ```
+
 3. root が必要な直接確認は by-id パスで行う。
+
    ```bash
    sudo smartctl -a /dev/disk/by-id/ata-<MODEL>_<SERIAL>
    sudo smartctl -d sat -a /dev/disk/by-id/ata-<USB_MODEL>_<SERIAL>
    ```
+
 4. 前回値と比較するときは、`/dev/sdX` ではなくモデル・シリアルをキーにする。
 
-## 参照
+### 参照
 
 - 2026-12-15 の attrlog: 197 Current_Pending_Sector=8 は 2026-04-12 から一定、
   5 Reallocated_Sector_Ct=0、199 UDMA_CRC_Error_Count=0、9 Power_On_Hours=34255、
