@@ -77,11 +77,11 @@ fn generates_reproducible_outputs() {
 #[test]
 fn handles_missing_memory_mcp_without_fake_zeroes() {
     let raw = r#"{
-          "generated_at": "2026-12-12T12:00:00+09:00",
-          "harnesses": [],
-          "systemd": { "failed_units": ["foo.service", "bar.timer"], "active_timers": 34 },
-          "repos": []
-        }"#;
+      "generated_at": "2026-12-12T12:00:00+09:00",
+      "harnesses": [],
+      "systemd": { "failed_units": ["foo.service", "bar.timer"], "active_timers": 34 },
+      "repos": []
+    }"#;
     let snap = parse_state_json(raw).expect("parse without memory_mcp");
     assert!(snap.memory_mcp.is_none());
     assert_eq!(snap.systemd.failed_units.len(), 2);
@@ -126,9 +126,9 @@ fn rejects_invalid_or_incomplete_state_json() {
     assert!(parse_state_json("not json").is_err());
     assert!(parse_state_json("{}").is_err());
     assert!(parse_state_json(
-            r#"{"generated_at":"","harnesses":[],"systemd":{"failed_units":[],"active_timers":0},"repos":[]}"#
-        )
-        .is_err());
+        r#"{"generated_at":"","harnesses":[],"systemd":{"failed_units":[],"active_timers":0},"repos":[]}"#
+    )
+    .is_err());
 }
 
 #[test]

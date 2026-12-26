@@ -55,13 +55,14 @@ edge: "Cloudflare Edge & DNS (example.invalid — free pp.ua, {host_count} hosts
 
 local_hub: "Kubuntu Local Tier 1 Services" {{
   pc_mcp: "pc-bridge-mcp.service\npc-bridge.example.invalid -> 127.0.0.1:8088\nPC_BRIDGE_ALLOW_ACTIONS=true" {{ style.border-radius: 10 }}
-  dsh_hl: "dsh --profile headless\nmuse-ember-1.1-free (effort: max)" {{ style.border-radius: 10 }}
+  dsh_hl: "dsh --profile headless\nopencode-go/deepseek-v4.1-flash" {{ style.border-radius: 10 }}
   systemd: "systemd --user\nactive_timers: {timers} / failed: {failed}" {{ style.border-radius: 10 }}
   phone: "Galaxy S26 Ultra\nWireless ADB (LAN) + HA" {{ style.border-radius: 10 }}
 }}
 
-stores: "Tier 1 State & Memory Stores" {{
+stores: "Tier 1 State, Config & Memory Stores" {{
   agent_hub: "<owner>/agent-hub (Private)\nstate/current.json ({gen_at})" {{ style.border-radius: 10 }}
+  home_config: "Seduce0068/home-config (Private)\nsystemd / auto-update / agent-pull\ntemplate: linux-auto-update-template" {{ style.border-radius: 10 }}
   memory_mcp: "{memory_label}" {{ style.border-radius: 10 }}
 }}
 
@@ -75,6 +76,7 @@ local_hub.pc_mcp -> local_hub.systemd: "pc.system_status"
 local_hub.pc_mcp -> local_hub.phone: "phone.*"
 local_hub.pc_mcp -> stores.agent_hub: "hub.* (RO)"
 local_hub.systemd -> stores.agent_hub: "hub-collect 05:10"
+stores.home_config -> local_hub.systemd: "sync.rs / auto-update"
 stores.agent_hub -> stores.memory_mcp: "freshness probe"
 "#
     )

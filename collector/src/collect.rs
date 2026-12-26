@@ -1,9 +1,8 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 use chrono::{DateTime, Local, SecondsFormat};
 
@@ -12,75 +11,8 @@ use crate::model::{Harness, MemoryMcp, Repo, Snapshot, Systemd};
 
 const MAX_WALK_DEPTH: usize = 6;
 const MAX_WALK_FILES: u64 = 200_000;
-const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-const CURL_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
-const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(20);
-
-#[derive(Debug, PartialEq, Eq)]
-enum CommandError {
-    SpawnFailed,
-    WaitFailed,
-    TimedOut,
-}
-
-fn run_command_output(cmd: &mut Command) -> Option<Output> {
-    run_command_with_timeout(cmd, DEFAULT_COMMAND_TIMEOUT).ok()
-}
-
-fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output, CommandError> {
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| CommandError::SpawnFailed)?;
-    wait_child_with_timeout(child, timeout)
-}
-
-fn wait_child_with_timeout(mut child: Child, timeout: Duration) -> Result<Output, CommandError> {
-    let stdout_reader = child.stdout.take().map(|mut stdout| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            stdout.read_to_end(&mut buf).map(|_| buf)
-        })
-    });
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(CommandError::TimedOut);
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                thread::sleep(remaining.min(COMMAND_POLL_INTERVAL));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(CommandError::WaitFailed);
-            }
-        }
-    };
-
-    let stdout = match stdout_reader {
-        Some(handle) => handle
-            .join()
-            .map_err(|_| CommandError::WaitFailed)?
-            .map_err(|_| CommandError::WaitFailed)?,
-        None => Vec::new(),
-    };
-
-    Ok(Output {
-        status,
-        stdout,
-        stderr: Vec::new(),
-    })
-}
+const MAX_MEMORY_GRAPH_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ENV_FILE_BYTES: usize = 64 * 1024;
 
 pub fn snapshot() -> Snapshot {
     Snapshot {
@@ -189,7 +121,11 @@ fn dir_harness(
     let mut files = 0;
     let mut bytes = 0;
     let mut latest: Option<SystemTime> = None;
-    if dir.is_dir() && !filter::is_sensitive_path(dir) {
+    if !filter::is_sensitive_path(dir)
+        && fs::symlink_metadata(dir)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false)
+    {
         walk_stats(dir, matcher, 0, &mut files, &mut bytes, &mut latest);
     }
     Harness {
@@ -216,11 +152,13 @@ fn file_harness(
         data_bytes: 0,
         latest_mtime: None,
     };
-    if file.is_file() && !filter::is_sensitive_path(file) {
-        if let Ok(metadata) = fs::metadata(file) {
-            harness.data_files = 1;
-            harness.data_bytes = metadata.len();
-            harness.latest_mtime = metadata.modified().ok().map(mtime_rfc3339);
+    if !filter::is_sensitive_path(file) {
+        if let Ok(metadata) = fs::symlink_metadata(file) {
+            if metadata.is_file() {
+                harness.data_files = 1;
+                harness.data_bytes = metadata.len();
+                harness.latest_mtime = metadata.modified().ok().map(mtime_rfc3339);
+            }
         }
     }
     harness
@@ -277,9 +215,10 @@ fn mtime_rfc3339(time: SystemTime) -> String {
 }
 
 fn unit_active(unit: &str) -> Option<String> {
-    let mut cmd = Command::new("systemctl");
-    cmd.args(["--user", "is-active", unit]);
-    let output = run_command_output(&mut cmd)?;
+    let output = Command::new("systemctl")
+        .args(["--user", "is-active", unit])
+        .output()
+        .ok()?;
     let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
     match state.as_str() {
         "active" | "inactive" | "failed" | "activating" | "deactivating" => Some(state),
@@ -288,9 +227,7 @@ fn unit_active(unit: &str) -> Option<String> {
 }
 
 fn version(program: &str, args: &[&str]) -> Option<String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-    let output = run_command_output(&mut cmd)?;
+    let output = Command::new(program).args(args).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -306,15 +243,15 @@ fn version(program: &str, args: &[&str]) -> Option<String> {
 }
 
 fn systemd_status() -> Systemd {
-    let mut failed_cmd = Command::new("systemctl");
-    failed_cmd.args([
-        "--user",
-        "list-units",
-        "--state=failed",
-        "--no-legend",
-        "--no-pager",
-    ]);
-    let failed_units = run_command_output(&mut failed_cmd)
+    let failed_units = Command::new("systemctl")
+        .args([
+            "--user",
+            "list-units",
+            "--state=failed",
+            "--no-legend",
+            "--no-pager",
+        ])
+        .output()
         .map(|output| {
             String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -322,9 +259,9 @@ fn systemd_status() -> Systemd {
                 .collect()
         })
         .unwrap_or_default();
-    let mut timers_cmd = Command::new("systemctl");
-    timers_cmd.args(["--user", "list-timers", "--no-legend", "--no-pager"]);
-    let active_timers = run_command_output(&mut timers_cmd)
+    let active_timers = Command::new("systemctl")
+        .args(["--user", "list-timers", "--no-legend", "--no-pager"])
+        .output()
         .map(|output| {
             String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -396,9 +333,12 @@ fn repo_status(name: &str, path: &Path) -> Option<Repo> {
 }
 
 fn git(path: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(path).args(args);
-    let output = run_command_output(&mut cmd)?;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -508,9 +448,7 @@ fn fnox_get(key: &str) -> Option<String> {
     let shim = home().join(".local/share/mise/shims/fnox");
     let candidates: [&Path; 2] = [shim.as_path(), Path::new("fnox")];
     for bin in candidates {
-        let mut cmd = Command::new(bin);
-        cmd.args(["get", key]);
-        let Some(output) = run_command_output(&mut cmd) else {
+        let Ok(output) = Command::new(bin).args(["get", key]).output() else {
             continue;
         };
         if !output.status.success() {
@@ -537,7 +475,19 @@ fn parse_fnox_stdout(stdout: &[u8]) -> Option<String> {
 }
 
 fn env_file_memory_token(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_ENV_FILE_BYTES as u64 {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take((MAX_ENV_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > MAX_ENV_FILE_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(buf).ok()?;
     parse_env_token(&text)
 }
 
@@ -565,17 +515,23 @@ fn parse_env_token(text: &str) -> Option<String> {
 }
 
 fn build_curl_config(url: &str, token: &str, body: &str) -> Result<String, &'static str> {
-    if url.trim().is_empty() || url.contains(['\r', '\n']) {
+    let trimmed_url = url.trim();
+    if trimmed_url.is_empty()
+        || trimmed_url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        || !(trimmed_url.starts_with("https://") || trimmed_url.starts_with("http://"))
+    {
         return Err("invalid_url");
     }
-    if token.trim().is_empty() || token.contains(['\r', '\n']) {
+    if token.trim().is_empty() || token.chars().any(|c| c.is_control()) {
         return Err("invalid_token");
     }
-    let escaped_url = escape_curl_config(url);
+    let escaped_url = escape_curl_config(trimmed_url);
     let escaped_token = escape_curl_config(token);
     let escaped_body = escape_curl_config(body);
     Ok(format!(
-        "url = \"{escaped_url}\"\nheader = \"Authorization: Bearer {escaped_token}\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json, text/event-stream\"\ndata = \"{escaped_body}\"\nsilent\nshow-error\nmax-time = 10\n"
+        "url = \"{escaped_url}\"\nproto = \"=https,http\"\nheader = \"Authorization: Bearer {escaped_token}\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json, text/event-stream\"\ndata = \"{escaped_body}\"\nsilent\nshow-error\nconnect-timeout = 5\nmax-time = 10\n"
     ))
 }
 
@@ -589,26 +545,44 @@ fn fetch_memory_graph(url: &str, token: &str) -> Result<String, &'static str> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "curl_spawn_failed")?;
-    let Some(mut stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("curl_stdin_unavailable");
-    };
-    if stdin.write_all(config.as_bytes()).is_err() {
-        drop(stdin);
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("curl_stdin_write_failed");
+    {
+        let Some(stdin) = child.stdin.as_mut() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("curl_stdin_unavailable");
+        };
+        if stdin.write_all(config.as_bytes()).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("curl_stdin_write_failed");
+        }
     }
-    drop(stdin);
-    let output = wait_child_with_timeout(child, CURL_COMMAND_TIMEOUT).map_err(|err| match err {
-        CommandError::TimedOut => "curl_timed_out",
-        CommandError::SpawnFailed | CommandError::WaitFailed => "curl_wait_failed",
-    })?;
-    if !output.status.success() {
+    drop(child.stdin.take());
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("curl_stdout_unavailable");
+    };
+    let mut buf = Vec::new();
+    if stdout
+        .take((MAX_MEMORY_GRAPH_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("curl_stdout_read_failed");
+    }
+    if buf.len() > MAX_MEMORY_GRAPH_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("response_too_large");
+    }
+    let status = child.wait().map_err(|_| "curl_wait_failed")?;
+    if !status.success() {
         return Err("curl_exit_nonzero");
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
 fn escape_curl_config(value: &str) -> String {
@@ -769,9 +743,19 @@ mod tests {
             build_curl_config("https://example.invalid/mcp\nurl=evil", "tok", "{}"),
             Err("invalid_url")
         );
+        assert_eq!(
+            build_curl_config("file:///etc/passwd", "tok", "{}"),
+            Err("invalid_url")
+        );
+        assert_eq!(
+            build_curl_config("ftp://example.invalid/mcp", "tok", "{}"),
+            Err("invalid_url")
+        );
         let config =
             build_curl_config("https://example.invalid/mcp", "tok\"\\123", "{}").expect("config");
         assert!(config.contains("header = \"Authorization: Bearer tok\\\"\\\\123\""));
+        assert!(config.contains("proto = \"=https,http\""));
+        assert!(config.contains("connect-timeout = 5"));
     }
 
     #[test]
@@ -839,46 +823,52 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn command_with_timeout_returns_stdout_within_deadline() {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "printf 'hello\\n'"]);
-        let output =
-            run_command_with_timeout(&mut cmd, Duration::from_secs(2)).expect("command succeeds");
-        assert!(output.status.success());
-        assert_eq!(output.stdout, b"hello\n");
+    fn dir_and_file_harness_reject_root_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("hub-symlink-root-test");
+        let real_dir = dir.path.join("real-dir");
+        fs::create_dir_all(&real_dir).expect("create real dir");
+        let real_file = real_dir.join("conv.pb");
+        fs::write(&real_file, b"payload").expect("write real file");
+
+        let link_dir = dir.path.join("link-dir");
+        symlink(&real_dir, &link_dir).expect("symlink dir");
+        let harness_dir = dir_harness("agy", None, None, &link_dir, &has_extension("pb"));
+        assert_eq!(harness_dir.data_files, 0);
+        assert_eq!(harness_dir.data_bytes, 0);
+
+        let link_file = dir.path.join("link.db");
+        symlink(&real_file, &link_file).expect("symlink file");
+        let harness_file = file_harness("opencode", None, None, &link_file);
+        assert_eq!(harness_file.data_files, 0);
+        assert_eq!(harness_file.data_bytes, 0);
     }
 
     #[test]
-    fn command_with_timeout_kills_slow_process() {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "exec sleep 10"]);
-        let started = Instant::now();
-        let err = run_command_with_timeout(&mut cmd, Duration::from_millis(100))
-            .expect_err("command should time out");
-        assert_eq!(err, CommandError::TimedOut);
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "timed out command waited too long: {:?}",
-            started.elapsed()
+    fn env_file_memory_token_rejects_oversized_and_symlink_files() {
+        let dir = TempDir::new("hub-env-token-test");
+        let ok_file = dir.path.join(".env");
+        fs::write(&ok_file, "MEMORY_TOKEN=secret_ok\n").expect("write ok env");
+        assert_eq!(
+            env_file_memory_token(&ok_file),
+            Some("secret_ok".to_string())
         );
-    }
 
-    #[test]
-    fn command_with_timeout_drains_large_stdout_without_deadlock() {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "head -c 131072 /dev/zero"]);
-        let output =
-            run_command_with_timeout(&mut cmd, Duration::from_secs(5)).expect("large output");
-        assert!(output.status.success());
-        assert_eq!(output.stdout.len(), 131_072);
-    }
+        let big_file = dir.path.join("big.env");
+        let mut content = String::from("MEMORY_TOKEN=secret_big\n");
+        content.push_str(&"a".repeat(MAX_ENV_FILE_BYTES + 1));
+        fs::write(&big_file, content).expect("write big env");
+        assert_eq!(env_file_memory_token(&big_file), None);
 
-    #[test]
-    fn command_with_timeout_reports_spawn_failure() {
-        let mut cmd = Command::new("/nonexistent-command-for-hub-collect-test");
-        let err = run_command_with_timeout(&mut cmd, Duration::from_secs(1))
-            .expect_err("missing binary should fail to spawn");
-        assert_eq!(err, CommandError::SpawnFailed);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_file = dir.path.join("link.env");
+            symlink(&ok_file, &link_file).expect("symlink env");
+            assert_eq!(env_file_memory_token(&link_file), None);
+        }
     }
 }

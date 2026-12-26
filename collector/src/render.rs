@@ -1,6 +1,8 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::io::{ErrorKind, Read, Write};
+use std::path::Path;
+
+const MAX_CONTEXT_BYTES: usize = 1024 * 1024;
 
 use crate::arch::{self, ArchSnapshot};
 use crate::filter;
@@ -10,38 +12,83 @@ pub fn write_all(hub: &Path, snapshot: &Snapshot) -> Result<(), String> {
     if filter::is_sensitive_path(hub) {
         return Err("hub path is sensitive".to_string());
     }
+    ensure_not_symlink(hub, "hub path")?;
     let state_dir = hub.join("state");
+    let ledger_dir = hub.join("ledger");
+    let memory_dir = hub.join("memory");
+    ensure_not_symlink(&state_dir, "state dir")?;
+    ensure_not_symlink(&ledger_dir, "ledger dir")?;
+    ensure_not_symlink(&memory_dir, "memory dir")?;
     fs::create_dir_all(&state_dir).map_err(|error| format!("create state dir: {error}"))?;
-    fs::create_dir_all(hub.join("ledger"))
-        .map_err(|error| format!("create ledger dir: {error}"))?;
-    fs::create_dir_all(hub.join("memory"))
-        .map_err(|error| format!("create memory dir: {error}"))?;
+    fs::create_dir_all(&ledger_dir).map_err(|error| format!("create ledger dir: {error}"))?;
+    fs::create_dir_all(&memory_dir).map_err(|error| format!("create memory dir: {error}"))?;
 
+    // Generate and guard every artifact before writing any of them, so a
+    // validation failure cannot leave state/current.json ahead of the
+    // architecture and ledger outputs.
     let json = serde_json::to_string_pretty(snapshot)
         .map_err(|error| format!("serialize state: {error}"))?;
-    guard(&json, "state/current.json")?;
+    guard("state/current.json", &json)?;
 
     let context_path = state_dir.join("context.md");
-    let existing_context = fs::read_to_string(&context_path).ok();
+    let existing_context = read_existing_context(&context_path)?;
     let context = render_context(snapshot, existing_context.as_deref());
-    guard(&context, "state/context.md")?;
+    guard("state/context.md", &context)?;
 
-    let arch_snapshot = ArchSnapshot::from(snapshot);
-    let arch_files = arch::generate_all(&arch_snapshot)?;
-    let (ledger_path, ledger_line) = ledger_entry(hub, snapshot)?;
+    let architecture = arch::generate_all(&ArchSnapshot::from(snapshot))?;
+
+    let (ledger_path, ledger_line) = ledger_entry(snapshot)?;
+    guard(&ledger_path, &ledger_line)?;
 
     arch::atomic_write(&state_dir.join("current.json"), &format!("{json}\n"))
         .map_err(|error| format!("write state: {error}"))?;
     arch::atomic_write(&context_path, &context)
         .map_err(|error| format!("write context: {error}"))?;
-    arch::write_generated(&hub.join("architecture"), &arch_files)
+    arch::write_generated(&hub.join("architecture"), &architecture)
         .map_err(|error| format!("write architecture: {error}"))?;
-    append_ledger(&ledger_path, &ledger_line)
+    append_ledger_line(hub, &ledger_path, &ledger_line)
 }
 
-fn guard(text: &str, artifact: &str) -> Result<(), String> {
+fn ensure_not_symlink(path: &Path, label: &str) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!("refusing symlink for {label}")),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("inspect {label}: {error}")),
+    }
+}
+
+fn read_existing_context(path: &Path) -> Result<Option<String>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("inspect context: {error}")),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("refusing symlink for context.md".to_string());
+    }
+    if !meta.is_file() {
+        return Err("refusing non-regular context.md".to_string());
+    }
+    if meta.len() > MAX_CONTEXT_BYTES as u64 {
+        return Err("context.md exceeds size limit".to_string());
+    }
+    let file = fs::File::open(path).map_err(|error| format!("open context: {error}"))?;
+    let mut buf = Vec::new();
+    file.take((MAX_CONTEXT_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|error| format!("read context: {error}"))?;
+    if buf.len() > MAX_CONTEXT_BYTES {
+        return Err("context.md exceeds size limit".to_string());
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|error| format!("decode context utf-8: {error}"))
+}
+
+fn guard(name: &str, text: &str) -> Result<(), String> {
     if filter::contains_sensitive_text(text) {
-        Err(format!("refusing to write sensitive text in {artifact}"))
+        Err(format!("refusing to write sensitive text in {name}"))
     } else {
         Ok(())
     }
@@ -140,10 +187,19 @@ pub(crate) fn render_context(snapshot: &Snapshot, existing_context: Option<&str>
     out
 }
 
-fn ledger_entry(hub: &Path, snapshot: &Snapshot) -> Result<(PathBuf, String), String> {
+fn is_valid_year_month(month: &str) -> bool {
+    let bytes = month.as_bytes();
+    bytes.len() == 7
+        && bytes[4] == b'-'
+        && bytes[..4].iter().all(|b| b.is_ascii_digit())
+        && matches!(&bytes[5..], [b'0', b'1'..=b'9'] | [b'1', b'0'..=b'2'])
+}
+
+fn ledger_entry(snapshot: &Snapshot) -> Result<(String, String), String> {
     let month = snapshot
         .generated_at
         .get(0..7)
+        .filter(|m| is_valid_year_month(m))
         .ok_or("generated_at is not RFC 3339")?;
     let dsh_state = snapshot
         .harnesses
@@ -159,7 +215,17 @@ fn ledger_entry(hub: &Path, snapshot: &Snapshot) -> Result<(PathBuf, String), St
         dirty_total,
         snapshot.systemd.failed_units.len(),
     );
-    let status = if snapshot.systemd.failed_units.is_empty() {
+    let inactive_harnesses: Vec<&str> = snapshot
+        .harnesses
+        .iter()
+        .filter(|harness| harness.unit_active.as_deref() != Some("active"))
+        .map(|harness| harness.name.as_str())
+        .collect();
+    let memory_reachable = snapshot.memory_mcp.reachable;
+    let status = if snapshot.systemd.failed_units.is_empty()
+        && memory_reachable
+        && inactive_harnesses.is_empty()
+    {
         "ok"
     } else {
         "warn"
@@ -172,19 +238,31 @@ fn ledger_entry(hub: &Path, snapshot: &Snapshot) -> Result<(PathBuf, String), St
         "status": status,
         "summary": summary,
         "ref": "",
+        "memory_reachable": memory_reachable,
+        "inactive_harnesses": inactive_harnesses,
     });
     let line =
         serde_json::to_string(&entry).map_err(|error| format!("serialize ledger: {error}"))?;
-    let name = format!("ledger/{month}.jsonl");
-    guard(&line, &name)?;
-    Ok((hub.join("ledger").join(format!("{month}.jsonl")), line))
+    Ok((format!("ledger/{month}.jsonl"), line))
 }
 
-fn append_ledger(path: &Path, line: &str) -> Result<(), String> {
+fn append_ledger_line(hub: &Path, relative_path: &str, line: &str) -> Result<(), String> {
+    let path = hub.join(relative_path);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err("refusing symlink for ledger file".to_string());
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err("refusing non-regular ledger file".to_string());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect ledger: {error}")),
+    }
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)
+        .open(&path)
         .map_err(|error| format!("open ledger: {error}"))?;
     writeln!(file, "{line}").map_err(|error| format!("append ledger: {error}"))?;
     Ok(())
@@ -278,6 +356,41 @@ mod tests {
     }
 
     #[test]
+    fn write_all_does_not_update_state_when_guarded_artifact_fails() {
+        let dir = std::env::temp_dir().join(format!("hub-atomic-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).expect("create state");
+        write_all(&dir, &sample()).expect("initial write_all");
+
+        let state_path = dir.join("state/current.json");
+        let ledger_path = dir.join("ledger/2026-12.jsonl");
+        fs::write(&state_path, "sentinel state\n").expect("seed state sentinel");
+        let ledger_before = fs::read_to_string(&ledger_path).expect("read ledger");
+
+        fs::write(
+            dir.join("state/context.md"),
+            "# Agent Hub Context\n\n## 手動メモ\n\nAuthorization: Bearer secret\n",
+        )
+        .expect("seed sensitive memo");
+
+        let error = write_all(&dir, &sample()).expect_err("sensitive memo must fail");
+        assert!(
+            error.contains("state/context.md"),
+            "names artifact: {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(&state_path).expect("read state"),
+            "sentinel state\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&ledger_path).expect("read ledger"),
+            ledger_before
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn writes_jsonl_ledger_line_and_architecture() {
         let dir = std::env::temp_dir().join(format!("hub-collect-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -297,36 +410,86 @@ mod tests {
     }
 
     #[test]
-    fn guard_rejects_sensitive_text() {
-        let error = guard("Authorization: Bearer x", "state/context.md").expect_err("sensitive");
-        assert!(error.contains("state/context.md"));
-        assert!(guard("dsh=active", "state/context.md").is_ok());
+    fn ledger_status_warns_when_memory_unreachable_or_harness_inactive() {
+        let dir =
+            std::env::temp_dir().join(format!("hub-collect-test-ledger-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut snap = sample();
+        snap.memory_mcp.reachable = false;
+        snap.harnesses.push(Harness {
+            name: "t3".to_string(),
+            unit_active: Some("inactive".to_string()),
+            version: None,
+            data_files: 0,
+            data_bytes: 0,
+            latest_mtime: None,
+        });
+        write_all(&dir, &snap).expect("write_all");
+        let text = fs::read_to_string(dir.join("ledger/2026-12.jsonl")).expect("ledger");
+        let last = text.lines().last().expect("line");
+        let value: serde_json::Value = serde_json::from_str(last).expect("json");
+        assert_eq!(value["status"], "warn");
+        assert_eq!(value["memory_reachable"], false);
+        assert_eq!(value["inactive_harnesses"][0], "t3");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn sensitive_context_leaves_current_json_untouched() {
-        let dir =
-            std::env::temp_dir().join(format!("hub-render-guard-test-{}", std::process::id()));
+    fn guard_rejects_sensitive_text() {
+        let error = guard("state/context.md", "Authorization: Bearer x").expect_err("sensitive");
+        assert!(
+            error.contains("state/context.md"),
+            "names artifact: {error}"
+        );
+        assert!(guard("state/context.md", "dsh=active").is_ok());
+    }
+
+    #[test]
+    fn append_ledger_rejects_malformed_generated_at() {
+        let mut snap = sample();
+        snap.generated_at = "../../x".to_string();
+        assert!(ledger_entry(&snap).is_err());
+        snap.generated_at = "2026-00-01T00:00:00+09:00".to_string();
+        assert!(ledger_entry(&snap).is_err());
+        snap.generated_at = "2026-13-01T00:00:00+09:00".to_string();
+        assert!(ledger_entry(&snap).is_err());
+    }
+
+    #[test]
+    fn read_existing_context_rejects_oversized_file() {
+        let dir = std::env::temp_dir().join(format!("hub-big-ctx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create dir");
+        let path = dir.join("context.md");
+        fs::write(&path, "a".repeat(MAX_CONTEXT_BYTES + 1)).expect("write oversized");
+        assert!(read_existing_context(&path).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_all_and_append_ledger_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("hub-symlink-write-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("state")).expect("create state");
-        write_all(&dir, &sample()).expect("initial write");
-        let current_path = dir.join("state/current.json");
-        let before = fs::read_to_string(&current_path).expect("read current");
+        fs::create_dir_all(dir.join("ledger")).expect("create ledger");
+        let target = dir.join("target.txt");
+        fs::write(&target, "original\n").expect("write target");
 
-        fs::write(
-            dir.join("state/context.md"),
-            "# Agent Hub Context\n\n## 手動メモ\n\nAuthorization: Bearer secret\n",
-        )
-        .expect("seed sensitive memo");
-        let mut changed = sample();
-        changed.generated_at = "2026-12-12T11:00:00+09:00".to_string();
-        changed.systemd.active_timers = 99;
-        let error = write_all(&dir, &changed).expect_err("guard rejects sensitive memo");
-        assert!(error.contains("state/context.md"), "error: {error}");
+        let ledger_link = dir.join("ledger/2026-12.jsonl");
+        symlink(&target, &ledger_link).expect("symlink ledger");
+        let (ledger_path, ledger_line) = ledger_entry(&sample()).expect("ledger entry");
+        assert!(append_ledger_line(&dir, &ledger_path, &ledger_line).is_err());
         assert_eq!(
-            fs::read_to_string(&current_path).expect("read current"),
-            before
+            fs::read_to_string(&target).expect("read target"),
+            "original\n"
         );
+
+        let ctx_link = dir.join("state/context.md");
+        symlink(&target, &ctx_link).expect("symlink context");
+        assert!(read_existing_context(&ctx_link).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

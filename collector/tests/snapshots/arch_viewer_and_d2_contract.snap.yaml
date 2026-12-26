@@ -1,0 +1,30 @@
+generated_files:
+  - "index.html"
+  - "tier1-architecture.json"
+  - "tier1-hub.d2"
+html_security:
+  has_inner_html: false
+  has_eval: false
+  has_external_asset_tag: false
+  has_csp_meta: true
+  uses_create_element_ns: true
+  has_viewport_fit_cover: true
+html_structure:
+  title: "Tier 1 Unified PC Hub — Live Deterministic View"
+  tab_ids:
+    - "tab-diagram"
+    - "tab-domains"
+    - "tab-tools"
+    - "tab-repos"
+    - "tab-raw"
+json_contract:
+  domain_zone: "example.invalid"
+  has_public_hosts: true
+  has_pc_bridge_tools: true
+  harness_count: 1
+  repo_count: 1
+d2_contract:
+  has_domain_zone: true
+  has_native_pc_bridge: true
+  has_timers_summary: true
+  memory_label_state: "reachable"
