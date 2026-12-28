@@ -217,15 +217,26 @@ fn run_gate(root: &Path, scripts_dir: &Path) -> Result<(), u8> {
     }
 
     println!("[local-gate] workflow SHA pin consistency");
-    let checker = scripts_dir.join("check-workflow-sha-drift.sh");
-    let mut command = Command::new("bash");
+    let rust_checker = scripts_dir.join("check-workflow-sha-drift.rs");
+    let sh_checker = scripts_dir.join("check-workflow-sha-drift.sh");
+    let (program, checker) = if rust_checker.is_file() {
+        ("rust-script", rust_checker)
+    } else if sh_checker.is_file() {
+        ("bash", sh_checker)
+    } else {
+        eprintln!(
+            "error: workflow SHA pin checker absent (expected check-workflow-sha-drift.rs or .sh)"
+        );
+        return Err(1);
+    };
+    let mut command = Command::new(program);
     command.arg(&checker);
     match command.status() {
         Ok(status) if status.success() => {}
         Ok(status) => return Err(exit_status_code(status)),
         Err(error) => {
             eprintln!(
-                "error: failed to execute bash {}: {error}",
+                "error: failed to execute {program} {}: {error}",
                 checker.display()
             );
             return Err(127);

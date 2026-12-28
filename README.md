@@ -7,7 +7,8 @@
 
 - `collector/`: ローカルリポジトリ・ハーネス状態を集計し、スナップショットおよびアーキテクチャ図を生成する Rust クレート（プライベート IP フィルタ付き）
 - `scripts/gen-tier1-arch.rs`: アーキテクチャスナップショット生成スクリプト
-- `scripts/local-gate.sh` / `.githooks/pre-push`: ローカル検証ゲート（betterleaks / fmt / clippy / test / architecture freshness）
+- `scripts/local-gate.sh` / `scripts/local-gate.rs` / `.githooks/pre-push`: ローカル検証ゲート（`betterleaks --ignore-gitleaks-allow` / `fmt` / `clippy` / `test` / architecture freshness / workflow SHA pin 整合）
+- `scripts/check-workflow-sha-drift.sh` / `scripts/check-workflow-sha-drift.rs`: `.github/workflows/*.yml` 内の `Seduce0068/workflows` SHA pin 整合・ドリフト検証スクリプト
 - `state/current.example.json`: 状態スナップショットのスキーマ例
 - `schemas/`: 機械検証用の JSON Schema（Draft 2020-12）群
   - `schemas/state-current.schema.json`: `state/current.json`（`collector/src/model.rs` の `Snapshot` 準拠）
@@ -57,14 +58,34 @@
 # 初回のみ: pre-push ローカルゲートを有効化
 git config core.hooksPath .githooks
 
-# ローカル収集（読み取り専用）
+# ローカル収集（ホスト環境の状態を取得して state/current.json と architecture/ を更新）
 cargo run --manifest-path collector/Cargo.toml -- --hub .
 
-# ローカルゲート（betterleaks / fmt / clippy / test / architecture freshness）
+# ローカルゲート（betterleaks / fmt / clippy / test / architecture freshness / workflow SHA pin）
 bash scripts/local-gate.sh
 ```
 
 日次実行は systemd user のタイマーで担う（PC側で設定）。
+
+### CI が検証するものとローカルで実行するもの
+
+| 処理 | 実行場所 | 内容 |
+| --- | --- | --- |
+| `collector` 実行（`--hub .`） | ローカルホスト（手動 / systemd timer） | ローカルの systemd・リポジトリ・ハーネス状態を読み取り専用で収集し、`state/current.json` と `architecture/` を更新する。CI runner 上では実行しない |
+| `arch-freshness`（`--render-arch --hub . --check`） | CI（`.github/workflows/rust-gates.yml`）およびローカルゲート | コミット済み `state/current.json` に対して `architecture/` が最新かを read-only 検証する。公開テンプレート単体など `state/current.json` 未配置時はスキップする |
+| `workflow-sha-drift` | CI（`.github/workflows/workflow-sha-drift.yml`）およびローカルゲート | `.github/workflows/*.yml` 内の `Seduce0068/workflows` SHA pin の一貫性・上流ドリフトを検証する |
+
+## 同期対象マトリクス（正本 `Seduce0068/agent-hub` との関係）
+
+本リポジトリは Private 正本 `Seduce0068/agent-hub` からサニタイズして公開しているテンプレートです。正本・テンプレート間の同期区分と意図的差分は以下のとおりです。
+
+| 対象パス / 項目 | 区分 | 正本（`Seduce0068/agent-hub`） | テンプレート（本リポジトリ） |
+| --- | --- | --- | --- |
+| `collector/`, `schemas/`, `bindings.example.toml`, `state/current.example.json` | 同期対象（正本優先） | 正本管理 | サニタイズ同期で一致を維持 |
+| `scripts/local-gate.{sh,rs}`, `scripts/check-workflow-sha-drift.{sh,rs}`, `scripts/gen-tier1-arch.rs` | 同期対象（正本優先） | 正本管理 | 同等の検証条件（`BL_ENV`・`--ignore-gitleaks-allow`・SHA pin 検証）を維持 |
+| `.github/workflows/{rust-gates,secret-scan,workflow-sha-drift}.yml` | 意図的差分あり | `runs-on: self-hosted`、`workflow_dispatch` 中心（Private 課金回避）、`public-sync` ジョブあり | `runs-on: ubuntu-latest`、`push` / `pull_request` トリガーあり、`lint-gates` あり、`public-sync` なし、`arch-freshness` は read-only check のみ |
+| `tools/public-sync/` | 非同梱（意図的差分） | 公開同期ツール正本 | 非同梱（`local-gate` は未存在時にスキップ） |
+| `state/current.json`, `state/context.md`, `ledger/*.jsonl`, `memory/*.md`（実機運用データ） | 非同梱（生成物・実運用データ） | ホスト収集・運用記録を保持 | 非同梱（スキーマ・例示・README のみ配置） |
 
 ## ライセンス
 

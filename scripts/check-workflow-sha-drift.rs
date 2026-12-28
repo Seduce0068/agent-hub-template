@@ -3,7 +3,7 @@
 //! Default (offline): verifies every Seduce0068/workflows pin in .github/workflows/*.yml
 //!   is a full 40-hex commit SHA and that all pins match each other.
 //! --remote: additionally queries GitHub via `gh api` to check if the pinned SHA
-//!   has drifted behind Seduce0068/workflows@main.
+//!   has drifted behind Seduce0068/workflows@master.
 //!
 //! ```cargo
 //! [package]
@@ -250,7 +250,7 @@ fn remote_check(pinned_sha: &str) -> ExitCode {
     let output = Command::new("gh")
         .args([
             "api",
-            "repos/Seduce0068/workflows/git/ref/heads/main",
+            "repos/Seduce0068/workflows/git/ref/heads/master",
             "--jq",
             ".object.sha",
         ])
@@ -281,9 +281,9 @@ fn remote_check(pinned_sha: &str) -> ExitCode {
         return ExitCode::from(1);
     }
     if pinned_sha != upstream {
-        eprintln!("[workflow-sha-drift][DRIFT] pinned={pinned_sha} upstream(main)={upstream}");
+        eprintln!("[workflow-sha-drift][DRIFT] pinned={pinned_sha} upstream(master)={upstream}");
         return ExitCode::from(1);
     }
-    println!("[workflow-sha-drift] up to date with Seduce0068/workflows@main ({upstream})");
+    println!("[workflow-sha-drift] up to date with Seduce0068/workflows@master ({upstream})");
     ExitCode::SUCCESS
 }
