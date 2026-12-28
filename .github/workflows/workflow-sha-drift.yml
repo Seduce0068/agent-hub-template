@@ -1,0 +1,26 @@
+name: workflow-sha-drift
+
+on:
+  schedule:
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-sha-drift-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-workflow-sha-drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check Seduce0068/workflows SHA drift
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-workflow-sha-drift.sh --remote
