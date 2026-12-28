@@ -1,0 +1,4 @@
+# 新規追加する非 Rust スクリプトのうち、やむを得ず許可するもの（パス 理由）。
+# workflow-sha-drift は bash のみの環境（CI・上流 agent-hub 同期）でも動かす必要があるため、
+# Rust 実装 scripts/check-workflow-sha-drift.rs と同等の .sh を併置する。
+scripts/check-workflow-sha-drift.sh workflow-sha-drift CI と上流 agent-hub 同期のため Rust 版と併存
