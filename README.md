@@ -89,7 +89,7 @@ bash scripts/local-gate.sh
 
 ## ライセンス
 
-[AGPL-3.0-or-later](./LICENSE)
+[MIT](./LICENSE)
 
 ## 秘密情報の置き方
 
