@@ -73,7 +73,7 @@ bash scripts/local-gate.sh
 | --- | --- | --- |
 | `collector` 実行（`--hub .`） | ローカルホスト（手動 / systemd timer） | ローカルの systemd・リポジトリ・ハーネス状態を読み取り専用で収集し、`state/current.json` と `architecture/` を更新する。CI runner 上では実行しない |
 | `arch-freshness`（`--render-arch --hub . --check`） | CI（`.github/workflows/rust-gates.yml`）およびローカルゲート | コミット済み `state/current.json` に対して `architecture/` が最新かを read-only 検証する。公開テンプレート単体など `state/current.json` 未配置時はスキップする |
-| `workflow-sha-drift` | CI（`.github/workflows/workflow-sha-drift.yml`）およびローカルゲート | `.github/workflows/*.yml` 内の `Seduce0068/workflows` SHA pin の一貫性・上流ドリフトを検証する |
+| `workflow-sha-drift` | CI（`.github/workflows/repo-hygiene.yml` の `ci-drift-guard`）およびローカルゲート | `.github/workflows/*.yml` 内の `Seduce0068/workflows` SHA pin の一貫性・上流ドリフトを検証する |
 
 ## 同期対象マトリクス（正本 `Seduce0068/agent-hub` との関係）
 
@@ -83,7 +83,7 @@ bash scripts/local-gate.sh
 | --- | --- | --- | --- |
 | `collector/`, `schemas/`, `bindings.example.toml`, `state/current.example.json` | 同期対象（正本優先） | 正本管理 | サニタイズ同期で一致を維持 |
 | `scripts/local-gate.{sh,rs}`, `scripts/check-workflow-sha-drift.{sh,rs}`, `scripts/gen-tier1-arch.rs` | 同期対象（正本優先） | 正本管理 | 同等の検証条件（`BL_ENV`・`--ignore-gitleaks-allow`・SHA pin 検証）を維持 |
-| `.github/workflows/{rust-gates,secret-scan,workflow-sha-drift}.yml` | 意図的差分あり | `runs-on: self-hosted`、`workflow_dispatch` 中心（Private 課金回避）、`public-sync` ジョブあり | `runs-on: ubuntu-latest`、`push` / `pull_request` トリガーあり、`lint-gates` あり、`public-sync` なし、`arch-freshness` は read-only check のみ |
+| `.github/workflows/{repo-hygiene,rust-gates,secret-scan}.yml` | 意図的差分あり | `runs-on: self-hosted`、`workflow_dispatch` 中心（Private 課金回避）、`public-sync` ジョブあり | `runs-on: ubuntu-latest` / `ubuntu-26.04`、`push` / `pull_request` トリガーあり、`lint-gates` は `repo-hygiene` 経由の PR 時のみ、`public-sync` なし、`arch-freshness` は read-only check のみ |
 | `tools/public-sync/` | 非同梱（意図的差分） | 公開同期ツール正本 | 非同梱（`local-gate` は未存在時にスキップ） |
 | `state/current.json`, `state/context.md`, `ledger/*.jsonl`, `memory/*.md`（実機運用データ） | 非同梱（生成物・実運用データ） | ホスト収集・運用記録を保持 | 非同梱（スキーマ・例示・README のみ配置） |
 
