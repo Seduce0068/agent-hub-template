@@ -11,6 +11,7 @@
 #![deny(warnings)]
 
 use std::env;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
@@ -273,7 +274,14 @@ fn exit_status_code(status: ExitStatus) -> u8 {
     if let Some(code) = status.code() {
         return (code & 0xff) as u8;
     }
-    status
-        .signal()
-        .map_or(1, |signal| ((128 + signal) & 0xff) as u8)
+    #[cfg(unix)]
+    {
+        status
+            .signal()
+            .map_or(1, |signal| ((128 + signal) & 0xff) as u8)
+    }
+    #[cfg(not(unix))]
+    {
+        1
+    }
 }

@@ -16,8 +16,7 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -224,29 +223,7 @@ fn is_full_sha(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-fn command_exists(name: &str) -> bool {
-    if name.contains('/') {
-        return is_executable_file(Path::new(name));
-    }
-    let Some(path) = env::var_os("PATH") else {
-        return false;
-    };
-    env::split_paths(&path).any(|dir| is_executable_file(&dir.join(name)))
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    match fs::metadata(path) {
-        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
-        Err(_) => false,
-    }
-}
-
 fn remote_check(pinned_sha: &str) -> ExitCode {
-    if !command_exists("gh") {
-        eprintln!("[workflow-sha-drift][ERROR] --remote requires gh CLI");
-        return ExitCode::from(2);
-    }
-
     let output = Command::new("gh")
         .args([
             "api",
@@ -257,6 +234,10 @@ fn remote_check(pinned_sha: &str) -> ExitCode {
         .output();
     let output = match output {
         Ok(output) => output,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            eprintln!("[workflow-sha-drift][ERROR] --remote requires gh CLI");
+            return ExitCode::from(2);
+        }
         Err(error) => {
             eprintln!("[workflow-sha-drift][ERROR] failed to invoke gh: {error}");
             return ExitCode::from(1);
@@ -264,13 +245,13 @@ fn remote_check(pinned_sha: &str) -> ExitCode {
     };
 
     if !output.status.success() {
-        let _ = std::io::stderr().write_all(&output.stderr);
+        let _ = io::stderr().write_all(&output.stderr);
         let code = output.status.code().unwrap_or(1);
         return ExitCode::from((code & 0xff) as u8);
     }
 
     let raw_upstream = String::from_utf8_lossy(&output.stdout);
-    let upstream = raw_upstream.trim_end_matches('\n');
+    let upstream = raw_upstream.trim_end_matches(['\r', '\n']);
     if !is_full_sha(upstream) {
         let shown = if upstream.is_empty() {
             "<empty>"
