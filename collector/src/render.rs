@@ -259,12 +259,19 @@ fn append_ledger_line(hub: &Path, relative_path: &str, line: &str) -> Result<(),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(format!("inspect ledger: {error}")),
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
         .open(&path)
         .map_err(|error| format!("open ledger: {error}"))?;
     writeln!(file, "{line}").map_err(|error| format!("append ledger: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("sync ledger: {error}"))?;
     Ok(())
 }
 

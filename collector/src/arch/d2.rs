@@ -50,7 +50,7 @@ clients: "Authenticated Remote Clients" {{
 
 edge: "Cloudflare Edge & DNS (example.invalid — free pp.ua, {host_count} hosts)" {{
   pc_gw: "pc-bridge-gw (pc-gw.example.invalid)\nALLOWED_TOOLS: {tool_count} tools\nhub.log_event / hub.memory_upsert: 403-gated" {{ shape: hexagon }}
-  passkey_gw: "passkey-gateway (Caddy + Pocket ID)\napp / code / id / ha .example.invalid\n/arch/tier0/ & /arch/tier1/" {{ shape: hexagon }}
+  passkey_gw: "passkey-gateway (Caddy + Pocket ID)\napp / code / id / ha / search / term .example.invalid\n/jobs, /term, /arch/tier0/ & /arch/tier1/" {{ shape: hexagon }}
 }}
 
 local_hub: "Kubuntu Local Tier 1 Services" {{

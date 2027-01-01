@@ -145,3 +145,115 @@ fn atomic_write_and_check_detect_drift() {
     assert!(err.contains("tier1-hub.d2 (content drift)"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn atomic_write_sets_0600_and_rejects_symlink_and_dir_targets() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = std::env::temp_dir().join(format!("hub-atomic-sec-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create dir");
+
+    let target = dir.join("state.json");
+    atomic_write(&target, "{\"ok\":true}\n").expect("atomic write regular");
+    let mode = fs::symlink_metadata(&target)
+        .expect("stat target")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "atomic_write must enforce 0600 permissions");
+
+    let secret = dir.join("secret.txt");
+    fs::write(&secret, "keep-me\n").expect("write secret");
+    let link = dir.join("link.json");
+    symlink(&secret, &link).expect("create symlink");
+    let err = atomic_write(&link, "overwrite\n").expect_err("must reject symlink target");
+    assert!(err.contains("refusing symlink target"), "err={err}");
+    assert_eq!(
+        fs::read_to_string(&secret).expect("read secret"),
+        "keep-me\n"
+    );
+
+    let subdir = dir.join("subdir");
+    fs::create_dir_all(&subdir).expect("create subdir");
+    let dir_err = atomic_write(&subdir, "data\n").expect_err("must reject directory target");
+    assert!(
+        dir_err.contains("refusing non-regular target"),
+        "err={dir_err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn catalog_tools_and_hosts_are_synced_sorted_and_valid() {
+    assert_eq!(PC_BRIDGE_TOOLS.len(), 28);
+    let mut prev_tool = "";
+    for &(name, category, desc) in PC_BRIDGE_TOOLS {
+        assert!(
+            name > prev_tool,
+            "PC_BRIDGE_TOOLS must be strictly sorted and unique: {prev_tool} >= {name}"
+        );
+        prev_tool = name;
+        assert!(
+            matches!(category, "pc" | "dsh" | "phone" | "hub"),
+            "tool category {category} for {name} must match HTML filter pills"
+        );
+        assert!(
+            !desc.contains("max 2 concurrent"),
+            "stale concurrency cap in {name}: {desc}"
+        );
+    }
+    for required_tool in [
+        "hub.claim_acquire",
+        "hub.claim_list",
+        "hub.claim_release",
+        "hub.claim_renew",
+        "pc.agy_run_cancel",
+        "pc.agy_run_start",
+        "pc.agy_run_status",
+        "pc.dsbot_run_cancel",
+        "pc.dsbot_run_start",
+        "pc.dsbot_run_status",
+        "pc.dsh_models",
+        "pc.quota_status",
+        "pc.trigger_sync_unit",
+    ] {
+        assert!(
+            PC_BRIDGE_TOOLS
+                .iter()
+                .any(|&(name, _, _)| name == required_tool),
+            "missing required tool {required_tool}"
+        );
+    }
+
+    assert_eq!(PUBLIC_HOSTS.len(), 17);
+    let mut prev_host = "";
+    for &(host, category, _, _, _) in PUBLIC_HOSTS {
+        assert!(
+            host > prev_host,
+            "PUBLIC_HOSTS must be strictly sorted and unique: {prev_host} >= {host}"
+        );
+        prev_host = host;
+        assert!(
+            matches!(category, "web" | "mcp" | "api" | "infra"),
+            "host category {category} for {host} must match HTML filter pills"
+        );
+    }
+    assert!(
+        PUBLIC_HOSTS
+            .iter()
+            .any(|&(host, cat, _, _, _)| host == "term.example.invalid" && cat == "web"),
+        "PUBLIC_HOSTS must include term.example.invalid"
+    );
+    let app_target = PUBLIC_HOSTS
+        .iter()
+        .find(|&&(host, _, _, _, _)| host == "app.example.invalid")
+        .map(|&(_, _, _, _, target)| target)
+        .expect("app.example.invalid");
+    assert!(
+        app_target.contains("/jobs") && app_target.contains("/term"),
+        "app.example.invalid target should document /jobs and /term: {app_target}"
+    );
+}
