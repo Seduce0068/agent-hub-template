@@ -27,7 +27,7 @@ Tier: 1
 
 ### ドリフト防止（Workflow SHA / public-sync）
 
-- `scripts/check-workflow-sha-drift.sh`: `.github/workflows/` 内の再利用ワークフロー参照がすべて 40 桁 commit SHA で統一されているか検査する。`--remote` を付けると上流 `workflows@main` の最新 SHA との乖離も検知する。
+- `scripts/check-workflow-sha-drift.sh`: `.github/workflows/` 内の再利用ワークフロー参照がすべて 40 桁 commit SHA で統一されているか検査する。`--remote` を付けると上流 `workflows@master` の最新 SHA との乖離も検知する。
 - `config/public-sync-manifest.toml`: プライベートリポジトリ名（`public-notes`・`<owner>/agents-template`・`<owner>/muse-hub-template` 等）をグローバルにサニタイズし、`forbidden_patterns` で Fail-Closed 検証する（`public-sync` のユニットテストで実マニフェストを検証）。
 
 ### Hub ツール（pc-bridge-gw）
