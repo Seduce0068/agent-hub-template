@@ -1,6 +1,6 @@
 #!/usr/bin/env rust-script
 //! agent-hub のローカルゲート（push 前に betterleaks と Rust 検証を通す）。
-//! GitHub Actions は Private リポジトリの課金制約があるため workflow_dispatch のみ。
+//! GitHub Actions は self-hosted ランナー上で push / pull_request / workflow_dispatch により実行される。
 //!
 //! ```cargo
 //! [package]
@@ -225,9 +225,7 @@ fn run_gate(root: &Path, scripts_dir: &Path) -> Result<(), u8> {
     } else if sh_checker.is_file() {
         ("bash", sh_checker)
     } else {
-        eprintln!(
-            "error: workflow SHA pin checker absent (expected check-workflow-sha-drift.rs or .sh)"
-        );
+        eprintln!("error: workflow SHA pin checker absent (expected check-workflow-sha-drift.rs or .sh)");
         return Err(1);
     };
     let mut command = Command::new(program);
