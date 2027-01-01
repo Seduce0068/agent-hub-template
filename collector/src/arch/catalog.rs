@@ -47,7 +47,7 @@ pub const PUBLIC_HOSTS: &[(&str, &str, &str, &str, &str)] = &[
         "web",
         "Cloudflare Tunnel -> Caddy + oauth2-proxy",
         "Passkey (Pocket ID)",
-        "DSH Web UI & /arch/tier0/, /arch/tier1/ viewers",
+        "DSH Web UI, /jobs, /term, and /arch/tier0/, /arch/tier1/ viewers",
     ),
     (
         "code.example.invalid",
@@ -154,9 +154,36 @@ pub const PUBLIC_HOSTS: &[(&str, &str, &str, &str, &str)] = &[
         "Access Service Token",
         "Kubuntu Local SSH (localhost:22)",
     ),
+    (
+        "term.example.invalid",
+        "web",
+        "Cloudflare Tunnel -> Caddy + oauth2-proxy",
+        "Passkey (Pocket ID)",
+        "Standalone Terminal PWA (/term -> ttyd 127.0.0.1:7681)",
+    ),
 ];
 
 pub const PC_BRIDGE_TOOLS: &[(&str, &str, &str)] = &[
+    (
+        "hub.claim_acquire",
+        "hub",
+        "Atomically acquire or re-enter a TTL lease for a task, PR, or review",
+    ),
+    (
+        "hub.claim_list",
+        "hub",
+        "List active cross-harness leases and recent completed idempotency records (RO)",
+    ),
+    (
+        "hub.claim_release",
+        "hub",
+        "Release an active lease and record completion or aborted tombstone",
+    ),
+    (
+        "hub.claim_renew",
+        "hub",
+        "Extend the TTL of an active lease held by the same holder",
+    ),
     (
         "hub.get_state",
         "hub",
@@ -168,9 +195,44 @@ pub const PC_BRIDGE_TOOLS: &[(&str, &str, &str)] = &[
         "Search Tier 1 memory Markdown files (RO, skips secret lines)",
     ),
     (
+        "pc.agy_run_cancel",
+        "pc",
+        "Cancel a running async local agy -p job by job_id",
+    ),
+    (
+        "pc.agy_run_start",
+        "pc",
+        "Start async single-shot local agy -p job (gated by allow_agy_auto, default max 10 concurrent)",
+    ),
+    (
+        "pc.agy_run_status",
+        "pc",
+        "Poll async agy -p job status/output or list recent jobs",
+    ),
+    (
+        "pc.dsbot_run_cancel",
+        "pc",
+        "Cancel a running DS Bot Local API run by run_id",
+    ),
+    (
+        "pc.dsbot_run_start",
+        "pc",
+        "Delegate task/message to allowlisted DS Bot target via loopback Local API (vault-keeper forbidden)",
+    ),
+    (
+        "pc.dsbot_run_status",
+        "pc",
+        "Check status of a DS Bot Local API run by run_id or list recent runs",
+    ),
+    (
         "pc.dsh_ask",
         "dsh",
         "Synchronous read-only local DSH headless query (90s cap)",
+    ),
+    (
+        "pc.dsh_models",
+        "dsh",
+        "List allowed OpenCode Go DSH models, pricing, and quota cooldown health (RO)",
     ),
     (
         "pc.dsh_run_cancel",
@@ -180,7 +242,7 @@ pub const PC_BRIDGE_TOOLS: &[(&str, &str, &str)] = &[
     (
         "pc.dsh_run_start",
         "dsh",
-        "Start async local DSH headless job (max 2 concurrent, 30..=1800s)",
+        "Start async local DSH headless job (default max 10 concurrent, configurable timeout)",
     ),
     (
         "pc.dsh_run_status",
@@ -208,6 +270,11 @@ pub const PC_BRIDGE_TOOLS: &[(&str, &str, &str)] = &[
         "Send desktop notification on local Kubuntu PC via notify-send",
     ),
     (
+        "pc.quota_status",
+        "pc",
+        "Return unified read-only quota status (cached agy usage and dsh_models health)",
+    ),
+    (
         "pc.read_file",
         "pc",
         "Read UTF-8 text file slice (up to 64KB) inside allowed roots",
@@ -216,6 +283,11 @@ pub const PC_BRIDGE_TOOLS: &[(&str, &str, &str)] = &[
         "pc.system_status",
         "pc",
         "Get Kubuntu PC uptime, loadavg, memory, disk, and service status",
+    ),
+    (
+        "pc.trigger_sync_unit",
+        "pc",
+        "Trigger an allowlisted systemd --user .service unit with --no-block and cooldown",
     ),
     (
         "phone.list_files",
@@ -272,6 +344,21 @@ pub(super) fn build_tier1_json(snapshot: &ArchSnapshot) -> Result<String, String
                 name: "hub.memory_upsert",
                 status: "403-gated",
                 reason: "Write operations blocked at pc-bridge-gw",
+            },
+            GatedToolSpec {
+                name: "pc.atomic_install_binary",
+                status: "403-gated",
+                reason: "Local origin only; omitted from pc-bridge-gw ALLOWED_TOOLS",
+            },
+            GatedToolSpec {
+                name: "pc.run_readonly_cmd",
+                status: "403-gated",
+                reason: "Local origin only; omitted from pc-bridge-gw ALLOWED_TOOLS",
+            },
+            GatedToolSpec {
+                name: "phone.open_url",
+                status: "403-gated",
+                reason: "Local origin only; omitted from pc-bridge-gw ALLOWED_TOOLS",
             },
         ],
     };
