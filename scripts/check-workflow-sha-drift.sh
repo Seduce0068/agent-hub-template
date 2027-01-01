@@ -40,7 +40,7 @@ if [[ -z "$pins" ]]; then
   exit 0
 fi
 
-declare -A seen_shas=()
+seen_shas=""
 bad_pins=0
 while IFS= read -r ref; do
   sha="${ref##*@}"
@@ -48,7 +48,7 @@ while IFS= read -r ref; do
     echo "[workflow-sha-drift][ERROR] non-SHA pin detected: $ref" >&2
     bad_pins=1
   else
-    seen_shas["$sha"]=1
+    seen_shas="${seen_shas}${sha}"$'\n'
   fi
 done <<< "$pins"
 
@@ -56,13 +56,15 @@ if [[ "$bad_pins" -ne 0 ]]; then
   exit 1
 fi
 
-if [[ "${#seen_shas[@]}" -gt 1 ]]; then
+unique_shas="$(printf '%s' "$seen_shas" | sed '/^$/d' | sort -u)"
+unique_count="$(printf '%s\n' "$unique_shas" | sed '/^$/d' | wc -l | tr -d ' ')"
+if [[ "$unique_count" -gt 1 ]]; then
   echo "[workflow-sha-drift][ERROR] inconsistent Seduce0068/workflows SHA pins across .github/workflows/:" >&2
-  printf '  %s\n' "${!seen_shas[@]}" >&2
+  printf '%s\n' "$unique_shas" | sed '/^$/d' | sed 's/^/  /' >&2
   exit 1
 fi
 
-pinned_sha="${!seen_shas[*]}"
+pinned_sha="$(printf '%s\n' "$unique_shas" | sed '/^$/d' | head -n 1)"
 echo "[workflow-sha-drift] local pins consistent: $pinned_sha"
 
 if [[ "$REMOTE_CHECK" -eq 1 ]]; then
