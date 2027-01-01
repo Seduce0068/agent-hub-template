@@ -232,9 +232,14 @@ fn assert_semantic_snapshot(name: &str, actual: &str) {
         )
     });
     assert_eq!(
-        actual, expected,
+        normalize_line_endings(actual),
+        normalize_line_endings(&expected),
         "semantic arch snapshot mismatch for {name} (run with UPDATE_SNAPSHOTS=1 to update)"
     );
+}
+
+fn normalize_line_endings(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 #[test]
@@ -299,4 +304,10 @@ fn semantic_snapshot_detects_xss_escape_and_state_drift() {
         files["tier1-hub.d2"].contains("failed: 0"),
         files["tier1-hub.d2"].contains("failed: 1")
     );
+}
+
+#[test]
+fn normalize_line_endings_converts_crlf_to_lf() {
+    assert_eq!(normalize_line_endings("a\r\nb\r\n"), "a\nb\n");
+    assert_eq!(normalize_line_endings("a\nb\n"), "a\nb\n");
 }
